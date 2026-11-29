@@ -1,0 +1,29 @@
+name: wAuth
+main: wmpe\wAuth
+version: 2.0.0
+api: 5.0.0
+author: Клим Ващенко
+description: Авторизация WenCube — регистрация и вход через формы, хеширование паролей, безопасный автовход
+
+commands:
+  account:
+    description: Управление аккаунтом (смена пароля, автовход)
+    usage: /account
+    aliases: [acc, аккаунт]
+    permission: wauth.command.account
+  chp:
+    description: Сменить пароль
+    usage: /chp
+    permission: wauth.command.account
+  wauth:
+    description: Управление авторизацией (для администрации)
+    usage: /wauth <info|unregister|setpass|unblock|reload> ...
+    permission: wauth.admin
+
+permissions:
+  wauth.command.account:
+    default: true
+    description: Доступ к /account и /chp
+  wauth.admin:
+    default: op
+    description: Доступ к /wauth
