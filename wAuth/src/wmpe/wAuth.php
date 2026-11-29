@@ -314,10 +314,20 @@ class wAuth extends PluginBase implements Listener{
         $player->setNoClientPredictions(false);
         $player->getEffects()->remove(VanillaEffects::BLINDNESS());
 
-        $this->send($player, match($type){ "register" => "msg.registered", "auto" => "msg.auto-logged-in", default => "msg.logged-in" });
-        $player->sendMessage($this->msg("msg.welcome"));
-        $player->sendMessage($this->msg("links"));
         $isNew = $type === "register";
+        if($isNew){
+            // newcomers get the full welcome
+            $this->send($player, "msg.registered");
+            $player->sendMessage($this->msg("msg.welcome"));
+            $player->sendMessage($this->msg("links"));
+        }else{
+            // returning players: a single short line, nothing else in chat
+            $this->send($player, match(true){
+                $type === "auto" => "msg.auto-logged-in",
+                $remember === true => "msg.logged-in-remember",
+                default => "msg.logged-in",
+            });
+        }
         $player->sendTitle(
             $this->msg($isNew ? "title.welcome-new" : "title.welcome-back", ["player" => $player->getName()]),
             $this->msg($isNew ? "title.welcome-new-sub" : "title.welcome-back-sub"), 10, 50, 20
