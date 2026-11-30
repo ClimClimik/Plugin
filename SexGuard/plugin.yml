@@ -1,0 +1,13 @@
+name: SexGuard
+main: sex\guard\Manager
+version: 1.2.0
+api:
+- 3.28.0
+
+author: "tg: user_cpp"
+website: "https://t.me/user_cpp"
+
+load: POSTWORLD
+
+commands:
+  rg: []

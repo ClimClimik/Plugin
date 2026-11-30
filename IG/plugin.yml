@@ -1,0 +1,18 @@
+name: IG
+main: MF\IG
+version: 2.0.0
+api:
+- 3.0.0
+author: Клим Ващенко
+description: Запрещённые предметы
+
+permissions:
+  ig.bypass:
+    default: op
+    description: Разрешает использовать запрещённые предметы
+
+commands:
+  igreload:
+    description: Перезагрузить список запрещённых предметов
+    usage: /igreload
+    permission: ig.bypass
