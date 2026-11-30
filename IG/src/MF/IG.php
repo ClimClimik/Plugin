@@ -150,7 +150,7 @@ class IG extends PluginBase implements Listener
 
 		$this->reloadConfig();
 		$this->loadLists();
-		$sender->sendMessage('§aСписок запрещённых предметов перезагружен');
+		$sender->sendMessage('§a✔ §fСписок запрещённых предметов перезагружен');
 
 		return true;
 	}

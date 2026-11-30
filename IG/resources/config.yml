@@ -137,8 +137,8 @@ remove_item: true
 
 # Куда писать сообщение: message — в чат, popup — над хотбаром, tip — по центру снизу
 notify: message
-message_removed: "§l§c- §fITEMS §c- §fПредмет §c{item} §fзапрещён на сервере и был удалён§r"
-message_blocked: "§l§c- §fITEMS §c- §fПредмет §c{item} §fзапрещён на сервере§r"
+message_removed: "§c✖ §fПредмет §c{item} §fзапрещён и удалён"
+message_blocked: "§c✖ §fПредмет §c{item} §fзапрещён на сервере"
 
 # Предмет-«Всасыватель» (id 218 с этим названием или тегом pilesos) не блокируется
 vacuum_name: "Всасыватель"
