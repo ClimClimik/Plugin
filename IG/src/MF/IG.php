@@ -143,7 +143,7 @@ class IG extends PluginBase implements Listener
 
 	public function onCommand( \pocketmine\command\CommandSender $sender, \pocketmine\command\Command $command, string $label, array $args ): bool
 	{
-		if( !$sender->hasPermission('ig.bypass') )
+		if( !$sender->hasPermission('ig.reload') )
 		{
 			return true;
 		}

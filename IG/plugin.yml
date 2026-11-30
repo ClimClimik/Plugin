@@ -8,11 +8,14 @@ description: Запрещённые предметы
 
 permissions:
   ig.bypass:
+    default: false
+    description: Разрешает использовать запрещённые предметы (по умолчанию ни у кого, даже у OP)
+  ig.reload:
     default: op
-    description: Разрешает использовать запрещённые предметы
+    description: Доступ к /igreload
 
 commands:
   igreload:
     description: Перезагрузить список запрещённых предметов
     usage: /igreload
-    permission: ig.bypass
+    permission: ig.reload
