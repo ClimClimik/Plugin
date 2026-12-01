@@ -60,7 +60,7 @@ msg:
   logged-in: "§aВы авторизовались."
   logged-in-remember: "§aВы авторизовались §7— устройство запомнено."
   auto-logged-in: "§aВы авторизовались автоматически §7— устройство запомнено."
-  welcome: "§f► §eДобро пожаловать на {server} §r§eпроекта §6§lWenCube§r§e!"
+  welcome: "§f► Добро пожаловать на {server} §r§fпроекта §6§lWenCube§r§f!"
   wrong-password: "§cНеверный пароль. §7Осталось попыток: §e{left}"
   passwords-mismatch: "§cПароли не совпадают."
   too-short: "§cПароль слишком короткий — минимум §e{min}§c символов."
