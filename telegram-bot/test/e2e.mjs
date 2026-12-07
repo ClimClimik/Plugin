@@ -3,6 +3,7 @@
 import http from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
+import { createHash, createHmac } from 'node:crypto';
 import assert from 'node:assert/strict';
 
 const MOCK_PORT = 9931;
@@ -11,12 +12,36 @@ const SECRET = 'test-secret';
 const ADMIN = 1001;
 const BUYER = 2002;
 const PERSIST = '.wrangler-test';
+const CRYPTO_TOKEN = '12345:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 const env = { ...process.env, WRANGLER_SEND_METRICS: 'false', NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' };
 
 // ── поддельный Telegram API ──
 let calls = [];
 let msgId = 1;
+// ── поддельный Crypto Pay API ──
+let cryptoCalls = [];
+const cryptoStatus = {};
+let nextInvoice = 100;
+function cryptoMock(req, res) {
+  const u = new URL(req.url, 'http://x');
+  const method = u.pathname.split('/').pop();
+  const params = Object.fromEntries(u.searchParams);
+  cryptoCalls.push({ method, params, token: req.headers['crypto-pay-api-token'] });
+  let result;
+  if (method === 'createInvoice') {
+    const id = nextInvoice++;
+    result = { invoice_id: id, status: 'active', mini_app_invoice_url: `https://t.me/CryptoBot/app?startapp=invoice-${id}` };
+  } else if (method === 'getInvoices') {
+    result = { items: params.invoice_ids.split(',').map((id) => ({ invoice_id: Number(id), status: cryptoStatus[id] || 'active',
+      paid_asset: 'USDT', paid_amount: '3.28' })) };
+  } else if (method === 'getMe') {
+    result = { app_id: 1, name: 'TestShop' };
+  }
+  res.setHeader('content-type', 'application/json');
+  res.end(JSON.stringify({ ok: true, result }));
+}
 const mock = http.createServer((req, res) => {
+  if (req.url.startsWith('/crypto/')) return cryptoMock(req, res);
   let body = '';
   req.on('data', (c) => (body += c));
   req.on('end', () => {
@@ -43,7 +68,8 @@ execFileSync('npx', ['wrangler', 'd1', 'execute', 'mc-plugin-shop', '--local', '
   { env, stdio: 'ignore' });
 const worker = spawn('npx', ['wrangler', 'dev', '--port', String(BOT_PORT), '--persist-to', PERSIST,
   '--var', `TG_API:http://127.0.0.1:${MOCK_PORT}`, '--var', 'BOT_TOKEN:123:TEST',
-  '--var', `WEBHOOK_SECRET:${SECRET}`, '--var', `ADMIN_IDS:${ADMIN}`, '--var', 'BOT_USERNAME:test_shop_bot', '--var', 'SUPPORT_CONTACT:@support_test'],
+  '--var', `WEBHOOK_SECRET:${SECRET}`, '--var', `ADMIN_IDS:${ADMIN}`, '--var', 'BOT_USERNAME:test_shop_bot', '--var', 'SUPPORT_CONTACT:@support_test',
+  '--var', `CRYPTO_PAY_TOKEN:${CRYPTO_TOKEN}`, '--var', `CRYPTO_PAY_API:http://127.0.0.1:${MOCK_PORT}/crypto`],
   { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
 let log = '';
 worker.stdout.on('data', (d) => (log += d));
@@ -323,13 +349,13 @@ try {
     assert.match(texts(), /🟢 включена/);
     assert.match(texts(), /1 ⭐ = 10 ₸/);
     await click(BUYER, 'p:1:all:0');
-    assert.match(screen().caption, /Kaspi: <b>700 ₸<\/b>/); // 70 ⭐ × 10
+    assert.match(screen().caption, /В тенге: <b>700 ₸<\/b>/); // 70 ⭐ × 10
     assert.equal(screen().kb[1][0].text, '💳 Kaspi · 700 ₸');
     await text(ADMIN, '/set 1 kzt 1500');
     await click(BUYER, 'p:1:all:0');
-    assert.match(screen().caption, /Kaspi: <b>1 500 ₸<\/b>/);
+    assert.match(screen().caption, /В тенге: <b>1 500 ₸<\/b>/);
     await click(BUYER, 'home');
-    assert.match(screen().caption, /или Kaspi/);
+    assert.match(screen().caption, /Kaspi 🇰🇿, криптой 🪙/);
   });
 
   await step('kaspi qr mode: QR, receipt, admin approves, file delivered', async () => {
@@ -417,6 +443,79 @@ try {
     assert.ok(!screen().data.includes('kp:1'));
     await click(BUYER, 'kp:1');
     assert.match(call('answerCallbackQuery').params.text, /недоступна/);
+  });
+
+  const cryptoHook = (body, sign = true) => fetch(`http://127.0.0.1:${BOT_PORT}/crypto-webhook`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'crypto-pay-api-signature': sign
+      ? createHmac('sha256', createHash('sha256').update(CRYPTO_TOKEN).digest()).update(body).digest('hex') : 'deadbeef' },
+    body,
+  }).then((r) => r.status);
+
+  await step('crypto: invoice in KZT, check button, signed webhook delivers file', async () => {
+    calls = [];
+    await click(BUYER, 'p:1:all:0');
+    assert.ok(screen().data.includes('cr:1'));
+    assert.ok(screen().kb.flat().some((b) => b.text === '🪙 Криптой · 1 500 ₸'));
+    cryptoCalls = [];
+    await click(BUYER, 'cr:1');
+    const ci = cryptoCalls.find((c) => c.method === 'createInvoice');
+    assert.equal(ci.token, CRYPTO_TOKEN);
+    assert.equal(ci.params.currency_type, 'fiat');
+    assert.equal(ci.params.fiat, 'KZT');
+    assert.equal(ci.params.amount, '1500');
+    assert.equal(ci.params.payload, `p:1:${BUYER}`);
+    assert.equal(ci.params.paid_btn_url, 'https://t.me/test_shop_bot');
+    const kb = call('sendMessage').params.reply_markup.inline_keyboard;
+    assert.equal(kb[0][0].url, 'https://t.me/CryptoBot/app?startapp=invoice-100');
+    assert.equal(kb[1][0].callback_data, 'crc:100');
+    cryptoCalls = [];
+    await click(BUYER, 'cr:1'); // тот же счёт, без нового createInvoice
+    assert.ok(!cryptoCalls.some((c) => c.method === 'createInvoice'));
+    assert.equal(call('sendMessage').params.reply_markup.inline_keyboard[1][0].callback_data, 'crc:100');
+    await click(BUYER, 'crc:100');
+    assert.match(call('answerCallbackQuery').params.text, /ещё не поступила/);
+    await click(3003, 'crc:100');
+    assert.match(call('answerCallbackQuery').params.text, /не найден/);
+    const body = JSON.stringify({ update_id: 1, update_type: 'invoice_paid', request_date: new Date().toISOString(),
+      payload: { invoice_id: 100, status: 'paid', paid_asset: 'USDT', paid_amount: '3.28', payload: `p:1:${BUYER}` } });
+    calls = [];
+    assert.equal(await cryptoHook(body, false), 401);
+    assert.equal(calls.length, 0);
+    assert.equal(await cryptoHook(body), 200);
+    assert.equal(call('sendDocument').params.chat_id, BUYER);
+    assert.ok(calls.some((c) => c.params.chat_id == ADMIN && /Новая продажа/.test(c.params.text) && /3\.28 USDT/.test(c.params.text)));
+    calls = [];
+    assert.equal(await cryptoHook(body), 200); // повтор не дублирует
+    assert.equal(calls.length, 0);
+    await click(BUYER, 'crc:100');
+    assert.match(call('answerCallbackQuery').params.text, /уже оплачен/);
+    await click(BUYER, 'p:1:all:0');
+    assert.equal(screen().data[0], 'dl:1');
+    await text(ADMIN, '/sales'); assert.match(texts(), /🪙 1 500 ₸/);
+    await text(ADMIN, '/refund crypto_100'); assert.match(texts(), /через @CryptoBot/);
+  });
+
+  await step('crypto: "I paid" button confirms via getInvoices; admin commands', async () => {
+    await click(BUYER, 'cr:1');
+    assert.equal(call('sendMessage').params.reply_markup.inline_keyboard[1][0].callback_data, 'crc:101');
+    cryptoStatus['101'] = 'paid';
+    await click(BUYER, 'crc:101');
+    assert.equal(call('sendDocument').params.chat_id, BUYER);
+    await text(ADMIN, '/crypto');
+    assert.match(texts(), /🟢 включена/);
+    assert.match(texts(), /\/crypto-webhook/);
+    await text(ADMIN, '/crypto test'); assert.match(texts(), /TestShop/);
+    await text(ADMIN, '/crypto assets usdt, ton');
+    assert.match(texts(), /Монеты: USDT, TON/);
+    await text(ADMIN, '/refund crypto_101');
+    await text(ADMIN, '/crypto off');
+    await click(BUYER, 'p:1:all:0');
+    assert.ok(!screen().data.includes('cr:1'));
+    await click(BUYER, 'cr:1');
+    assert.match(call('answerCallbackQuery').params.text, /недоступна/);
+    await text(ADMIN, '/crypto on');
+    await text(ADMIN, '/crypto assets all');
   });
 
   await step('custom order: info screen and menu button', async () => {
@@ -524,8 +623,9 @@ try {
     await text(ADMIN, '/kaspi on');
     await text(ADMIN, '/invoice 2 100');
     let m = calls.find((c) => c.params.chat_id == BUYER && /Цена заказа #2/.test(c.params.text)).params;
-    assert.match(m.text, /1 000 ₸<\/b> через Kaspi/);
+    assert.match(m.text, /или <b>1 000 ₸<\/b>/);
     assert.equal(m.reply_markup.inline_keyboard[0][0].callback_data, 'kpo:2');
+    assert.equal(m.reply_markup.inline_keyboard[1][0].callback_data, 'cro:2');
     await text(ADMIN, '/invoice 2 100 2500');
     m = calls.find((c) => c.params.chat_id == BUYER && /Цена заказа #2/.test(c.params.text)).params;
     assert.match(m.text, /2 500 ₸/);
@@ -554,6 +654,34 @@ try {
     assert.match(texts(), /Верните 2 500 ₸/);
     assert.ok(!call('refundStarPayment'));
     await text(ADMIN, '/kaspi off');
+  });
+
+  await step('custom order: pay via CryptoBot', async () => {
+    await click(BUYER, 'ord:new');
+    await click(BUYER, 'ord:core:pm5', { photo: false });
+    await click(BUYER, 'ord:ver:skip', { photo: false });
+    await text(BUYER, 'Скорборд');
+    await text(BUYER, 'Скорборд справа: онлайн, баланс, ранг игрока.');
+    await click(BUYER, 'ord:bud:b1', { photo: false });
+    await click(BUYER, 'ord:dl:d1', { photo: false });
+    await click(BUYER, 'ord:send', { photo: false });
+    await text(ADMIN, '/invoice 3 100 900');
+    const m = calls.find((c) => c.params.chat_id == BUYER && /Цена заказа #3/.test(c.params.text)).params;
+    assert.deepEqual(m.reply_markup.inline_keyboard.map((r) => r[0].callback_data), ['cro:3']); // Kaspi выключен
+    cryptoCalls = [];
+    await click(BUYER, 'cro:3');
+    const ci = cryptoCalls.find((c) => c.method === 'createInvoice').params;
+    assert.equal(ci.amount, '900');
+    assert.equal(ci.payload, `o:3:${BUYER}`);
+    const id = /crc:(\d+)/.exec(JSON.stringify(call('sendMessage').params.reply_markup))[1];
+    const body = JSON.stringify({ update_id: 2, update_type: 'invoice_paid', request_date: new Date().toISOString(),
+      payload: { invoice_id: Number(id), status: 'paid', paid_asset: 'TON', paid_amount: '0.5' } });
+    assert.equal(await cryptoHook(body), 200);
+    assert.ok(calls.some((c) => c.params.chat_id == BUYER && /Оплата получена/.test(c.params.text)));
+    assert.ok(calls.some((c) => c.params.chat_id == ADMIN && /Оплачен заказ #3/.test(c.params.text)));
+    await click(BUYER, 'ord:my');
+    assert.match(screen().caption, /#3<\/b> Скорборд\n⚙️ Оплачен/);
+    await text(ADMIN, `/refund crypto_${id}`); assert.match(texts(), /0\.5 TON/);
   });
 
   await step('custom order: cancel and /start clear the form', async () => {

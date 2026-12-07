@@ -28,6 +28,11 @@ CREATE TABLE IF NOT EXISTS kaspi_payments (id INTEGER PRIMARY KEY AUTOINCREMENT,
 
 CREATE INDEX IF NOT EXISTS idx_kaspi_user ON kaspi_payments (user_id, product_id);
 
+/* Счета @CryptoBot (Crypto Pay API) */
+CREATE TABLE IF NOT EXISTS crypto_invoices (invoice_id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, username TEXT, product_id INTEGER, order_id INTEGER, amount_kzt INTEGER NOT NULL, pay_url TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', paid_asset TEXT, paid_amount TEXT, created_at INTEGER NOT NULL);
+
+CREATE INDEX IF NOT EXISTS idx_crypto_user ON crypto_invoices (user_id, status);
+
 /* Если база создана старой версией (без photo_id), выполните один раз:
    ALTER TABLE products ADD COLUMN photo_id TEXT;
    CREATE TABLE IF NOT EXISTS media (key TEXT PRIMARY KEY, file_id TEXT NOT NULL);

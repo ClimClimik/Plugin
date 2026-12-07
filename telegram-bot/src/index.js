@@ -58,6 +58,7 @@ const ADMIN_COMMANDS = [
   { command: 'stats', description: '📊 Статистика' },
   { command: 'sales', description: '🧾 Последние продажи' },
   { command: 'kaspi', description: '💳 Оплата Kaspi' },
+  { command: 'crypto', description: '🪙 Оплата CryptoBot' },
   { command: 'cancel', description: '✖️ Отменить действие' },
 ];
 
@@ -104,6 +105,10 @@ export default {
         if (update.message?.successful_payment) return new Response('retry', { status: 500 });
       }
       return new Response('ok');
+    }
+
+    if (request.method === 'POST' && url.pathname === '/crypto-webhook') {
+      return cryptoWebhook(request, env);
     }
 
     if (url.pathname === '/setup') {
@@ -198,6 +203,13 @@ function kaspiConfig(s) {
     qr: s.kaspi_qr || '', card: s.kaspi_card || '', note: s.kaspi_note || '',
   };
 }
+// Оплата через @CryptoBot (Crypto Pay API): работает, когда задан секрет CRYPTO_PAY_TOKEN.
+// Курс тенге к звёздам общий с Kaspi (/kaspi rate или /crypto rate).
+function cryptoConfig(s, env) {
+  const assets = (s.crypto_assets || '').split(',').map((a) => a.trim().toUpperCase()).filter(Boolean);
+  return { on: !!env.CRYPTO_PAY_TOKEN && s.crypto_on !== '0', token: !!env.CRYPTO_PAY_TOKEN, rate: Number(s.kaspi_rate) || 0, assets };
+}
+
 // Цена в тенге: своя у плагина или по курсу (звёзды × курс, округление вверх до 10 ₸). 0 — Kaspi недоступен.
 function kztPrice(p, k) {
   if (!k.on) return 0;
@@ -372,6 +384,8 @@ async function onCallback(q, env) {
     notice = await deliver(env, chatId, q.from.id, Number(m[1]));
   } else if ((m = /^ap:(pe|bedrock|both)$/.exec(data)) && isAdmin(env, q.from.id)) {
     await adminPickPlatform(env, chatId, q.from.id, m[1]);
+  } else if (/^cr[a-z]*:/.test(data)) {
+    notice = await onCryptoCallback(q, env, data, chatId);
   } else if (/^kp[a-z]*:/.test(data)) {
     notice = await onKaspiCallback(q, env, data, chatId, msg);
   } else if (data === 'order' || data.startsWith('ord')) {
@@ -384,13 +398,16 @@ async function onCallback(q, env) {
 
 async function showHome(env, chatId, msg, from) {
   const { n } = await env.DB.prepare('SELECT COUNT(*) AS n FROM products WHERE active = 1').first();
-  const kaspi = kaspiConfig(await getSettings(env));
+  const settings = await getSettings(env);
+  const kaspi = kaspiConfig(settings);
+  const cpay = cryptoConfig(settings, env);
+  const methods = ['Telegram Stars ⭐', kaspi.on && 'Kaspi 🇰🇿', cpay.on && 'криптой 🪙'].filter(Boolean);
   const caption =
     `⛏ <b>${esc(shopName(env))}</b>\n${LINE}\n` +
     `Привет, <b>${esc(from?.first_name || 'игрок')}</b>! Здесь плагины для серверов ` +
     '<b>Minecraft PE</b> и <b>Bedrock Edition</b>.\n\n' +
     '⚡ Файл приходит сразу после оплаты\n' +
-    (kaspi.on ? '💳 Оплата Telegram Stars ⭐ или Kaspi 🇰🇿\n' : '⭐ Оплата Telegram Stars прямо в чате\n') +
+    (methods.length > 1 ? `💳 Оплата: ${methods.join(', ')}\n` : '⭐ Оплата Telegram Stars прямо в чате\n') +
     '♻️ Обновления купленных плагинов — бесплатно\n\n' +
     `🧩 В каталоге: <b>${n}</b> ${plural(n, 'плагин', 'плагина', 'плагинов')}\n\n` +
     'Выберите раздел 👇';
@@ -445,7 +462,7 @@ function productCaption(p, { sold = 0, bought = false, kzt = 0 } = {}) {
     `${platLabel(p.platform)}\n` +
     (p.version ? `🏷 Версия: <b>${esc(p.version)}</b>\n` : '') +
     `⭐ Цена: <b>${p.price} Stars</b>\n` +
-    (kzt ? `💳 Kaspi: <b>${fmtKzt(kzt)}</b>\n` : '') +
+    (kzt ? `💳 В тенге: <b>${fmtKzt(kzt)}</b>\n` : '') +
     (sold ? `🔥 Купили: <b>${sold}</b> ${plural(sold, 'раз', 'раза', 'раз')}\n` : '') +
     (bought ? '\n✅ <b>Плагин уже у вас</b> — скачайте актуальную версию кнопкой ниже.\n' : '');
   const budget = CAPTION_LIMIT - visibleLength(head) - 4;
@@ -463,10 +480,13 @@ async function showProduct(env, chatId, msg, userId, id, platform, page) {
     return render(env, chatId, msg, image(env, 'banner'), '😕 Этот плагин больше не продаётся.', [[btn('🏠 Меню', 'home')]]);
   }
   const sold = await soldCount(env, id);
-  const kzt = bought ? 0 : kztPrice(p, kaspiConfig(await getSettings(env)));
-  const { caption, truncated } = productCaption(p, { sold, bought, kzt });
+  const settings = await getSettings(env);
+  const kzt = bought ? 0 : kztPrice(p, kaspiConfig(settings));
+  const cryptoKzt = bought ? 0 : kztPrice(p, cryptoConfig(settings, env));
+  const { caption, truncated } = productCaption(p, { sold, bought, kzt: kzt || cryptoKzt });
   const kb = [[bought ? btn('📥 Скачать файл', `dl:${id}`) : btn(`⭐ Купить за ${p.price} Stars`, `buy:${id}`)]];
   if (kzt) kb.push([btn(`💳 Kaspi · ${fmtKzt(kzt)}`, `kp:${id}`)]);
+  if (cryptoKzt) kb.push([btn(`🪙 Криптой · ${fmtKzt(cryptoKzt)}`, `cr:${id}`)]);
   if (truncated) kb.push([btn('📖 Полное описание', `desc:${id}`)]);
   kb.push([btn('⬅️ Назад', `cat:${platform}:${page}`), btn('🏠 Меню', 'home')]);
   return render(env, chatId, msg, productImage(env, p), caption, kb);
@@ -500,7 +520,9 @@ async function showMyPurchases(env, chatId, msg, userId) {
 }
 
 async function showHelp(env, chatId, msg) {
-  const kaspi = kaspiConfig(await getSettings(env));
+  const settings = await getSettings(env);
+  const kaspi = kaspiConfig(settings);
+  const cpay = cryptoConfig(settings, env);
   const caption =
     `🆘 <b>Помощь</b>\n${LINE}\n` +
     '<b>Как купить плагин?</b>\n' +
@@ -511,6 +533,10 @@ async function showHelp(env, chatId, msg) {
     (kaspi.on
       ? '<b>Оплата Kaspi</b>\nНажмите «💳 Kaspi» в карточке плагина и следуйте подсказкам. ' +
         'Мы проверяем оплату вручную — файл придёт сюда сразу после подтверждения.\n\n'
+      : '') +
+    (cpay.on
+      ? '<b>Оплата криптовалютой</b>\nНажмите «🪙 Криптой» — откроется @CryptoBot (USDT, TON, BTC и др.). ' +
+        'Файл придёт автоматически сразу после оплаты.\n\n'
       : '') +
     '<b>Потеряли файл?</b>\nОн всегда есть в разделе «📦 Мои покупки».\n\n' +
     `<b>Что-то не работает?</b>\nНапишите ${esc(support(env))} — поможем с установкой или вернём звёзды.`;
@@ -642,7 +668,8 @@ const ADMIN_HELP =
   '/stats — статистика\n' +
   '/sales — последние продажи\n' +
   '/refund ID_платежа — вернуть звёзды покупателю\n' +
-  '/kaspi — оплата через Kaspi (настройка и проверка оплат)\n\n' +
+  '/kaspi — оплата через Kaspi (настройка и проверка оплат)\n' +
+  '/crypto — оплата криптой через @CryptoBot\n\n' +
   '<b>Заказы плагинов</b>\n' +
   '/orders — активные заказы · /order ID — подробности\n' +
   '/reply ID текст — написать заказчику\n' +
@@ -700,6 +727,7 @@ async function onAdminMessage(msg, text, env) {
         : `Пришлите картинку для «${esc(p.title)}» (лучше 1280×640) или «-», чтобы вернуть обложку раздела.`));
     }
     if (cmd === '/kaspi') return done(onAdminKaspiCommand(env, chatId, uid, text));
+    if (cmd === '/crypto') return done(onAdminCryptoCommand(env, chatId, text));
     if ((m = /^\/set\s+(\d+)\s+(\w+)\s+([\s\S]+)$/i.exec(text))) {
       return done(adminSet(env, chatId, Number(m[1]), m[2].toLowerCase(), m[3].trim()));
     }
@@ -856,7 +884,7 @@ async function adminSales(env, chatId) {
   ).all();
   if (!results.length) return send(env, chatId, 'Продаж пока нет.');
   return sendLong(env, chatId, [`🧾 <b>Последние продажи</b>\n${LINE}`, ...results.map((s) =>
-    `${new Date(s.created_at * 1000).toISOString().slice(0, 16).replace('T', ' ')} — ${esc(s.title || '?')} — ${s.method === 'kaspi' ? `💳 ${fmtKzt(s.amount_kzt)}` : `${s.amount} ⭐`} — ` +
+    `${new Date(s.created_at * 1000).toISOString().slice(0, 16).replace('T', ' ')} — ${esc(s.title || '?')} — ${s.method === 'kaspi' ? `💳 ${fmtKzt(s.amount_kzt)}` : s.method === 'crypto' ? `🪙 ${fmtKzt(s.amount_kzt)}` : `${s.amount} ⭐`} — ` +
     `${s.username ? '@' + esc(s.username) : s.user_id}${s.refunded ? ' (возврат)' : ''}\n<code>${esc(s.charge_id)}</code>`)]);
 }
 
@@ -868,6 +896,13 @@ async function adminRefund(env, chatId, chargeId) {
     const o = await env.DB.prepare('SELECT * FROM orders WHERE charge_id = ?').bind(chargeId).first();
     if (!o) return send(env, chatId, 'Платёж не найден. ID платежа можно посмотреть в /sales или /order ID.');
     if (o.status === 'refunded') return send(env, chatId, 'Этот платёж уже возвращён.');
+    if (chargeId.startsWith('crypto_')) {
+      const ci = await env.DB.prepare('SELECT * FROM crypto_invoices WHERE invoice_id = ?').bind(Number(chargeId.slice(7))).first();
+      await env.DB.prepare("UPDATE orders SET status = 'refunded' WHERE id = ?").bind(o.id).run();
+      await send(env, o.user_id, `↩️ Оформлен возврат по заказу #${o.id} — деньги придут в @CryptoBot.`);
+      return send(env, chatId, `✅ Заказ #${o.id} отменён. <b>Верните покупателю ${ci ? `${esc(ci.paid_amount)} ${esc(ci.paid_asset)}` : 'оплату'} ` +
+        `вручную через @CryptoBot</b> (ID: <code>${o.user_id}</code>).`);
+    }
     if (chargeId.startsWith('kaspi_')) {
       const kp = await getKaspiPayment(env, Number(chargeId.slice(6)));
       await env.DB.prepare("UPDATE orders SET status = 'refunded' WHERE id = ?").bind(o.id).run();
@@ -881,6 +916,12 @@ async function adminRefund(env, chatId, chargeId) {
     return send(env, chatId, `✅ Возвращено ${o.price} ⭐ по заказу #${o.id}.`);
   }
   if (s.refunded) return send(env, chatId, 'Этот платёж уже возвращён.');
+  if (s.method === 'crypto') {
+    await env.DB.prepare('UPDATE purchases SET refunded = 1 WHERE charge_id = ?').bind(chargeId).run();
+    await send(env, s.user_id, `↩️ Оформлен возврат за «${esc(s.title || 'плагин')}» (${fmtKzt(s.amount_kzt)}) — деньги придут в @CryptoBot.`);
+    return send(env, chatId, `✅ Покупка отменена. <b>Верните покупателю ${fmtKzt(s.amount_kzt)} криптой вручную через @CryptoBot</b> ` +
+      `(ID пользователя: <code>${s.user_id}</code>).`);
+  }
   if (s.method === 'kaspi') {
     // Деньги Kaspi бот вернуть не может — админ переводит их сам, бот только закрывает доступ
     await env.DB.prepare('UPDATE purchases SET refunded = 1 WHERE charge_id = ?').bind(chargeId).run();
@@ -1130,7 +1171,9 @@ async function submitOrder(env, chatId, from, d, msg) {
 
 async function showMyOrders(env, chatId, msg, userId) {
   const { results } = await env.DB.prepare('SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT 6').bind(userId).all();
-  const kaspi = kaspiConfig(await getSettings(env));
+  const settings = await getSettings(env);
+  const kaspi = kaspiConfig(settings);
+  const cpay = cryptoConfig(settings, env);
   let caption = `📋 <b>Мои заказы</b>\n${LINE}\n`;
   const kb = [];
   if (!results.length) {
@@ -1143,6 +1186,8 @@ async function showMyOrders(env, chatId, msg, userId) {
       kb.push([btn(`⭐ Оплатить #${o.id} · ${o.price} Stars`, `ord:pay:${o.id}`)]);
       const kzt = orderKzt(o, kaspi);
       if (kzt) kb.push([btn(`💳 Kaspi #${o.id} · ${fmtKzt(kzt)}`, `kpo:${o.id}`)]);
+      const ckzt = orderKzt(o, cpay);
+      if (ckzt) kb.push([btn(`🪙 Криптой #${o.id} · ${fmtKzt(ckzt)}`, `cro:${o.id}`)]);
     }
     const active = results.filter((o) => OPEN_STATUSES.includes(o.status)).slice(0, 3);
     for (const o of active) kb.push([btn(`💬 Написать по заказу #${o.id}`, `ord:msg:${o.id}`)]);
@@ -1246,15 +1291,22 @@ async function onAdminOrderCommand(env, chatId, uid, text) {
     if (!['new', 'accepted', 'invoiced'].includes(o.status)) return done(send(env, chatId, `Нельзя выставить счёт: заказ ${ORDER_STATUS[o.status]}.`));
     if (price < 1 || price > MAX_PRICE) return done(send(env, chatId, `Цена — от 1 до ${MAX_PRICE} ⭐.`));
     await env.DB.prepare("UPDATE orders SET status = 'invoiced', price = ?, price_kzt = ? WHERE id = ?").bind(price, priceKzt, o.id).run();
-    const kzt = orderKzt({ ...o, price, price_kzt: priceKzt }, kaspiConfig(await getSettings(env)));
+    const settings = await getSettings(env);
+    const priced = { ...o, price, price_kzt: priceKzt };
+    const kaspiKzt = orderKzt(priced, kaspiConfig(settings));
+    const cryptoKzt = orderKzt(priced, cryptoConfig(settings, env));
+    const kzt = kaspiKzt || cryptoKzt;
+    const extra = [];
+    if (kaspiKzt) extra.push([btn(`💳 Оплатить через Kaspi · ${fmtKzt(kaspiKzt)}`, `kpo:${o.id}`)]);
+    if (cryptoKzt) extra.push([btn(`🪙 Оплатить криптой · ${fmtKzt(cryptoKzt)}`, `cro:${o.id}`)]);
     await send(env, o.user_id,
-      `💳 <b>Цена заказа #${o.id}: ${price} ⭐</b>${kzt ? ` или <b>${fmtKzt(kzt)}</b> через Kaspi` : ''}\n\n` +
+      `💳 <b>Цена заказа #${o.id}: ${price} ⭐</b>${kzt ? ` или <b>${fmtKzt(kzt)}</b>` : ''}\n\n` +
       `«${esc(o.title)}» — оплатите ${kzt ? 'удобным способом' : 'счёт ниже'}, и мы приступим к работе 👇`,
-      kzt ? { reply_markup: { inline_keyboard: [[btn(`💳 Оплатить через Kaspi · ${fmtKzt(kzt)}`, `kpo:${o.id}`)]] } } : {});
+      extra.length ? { reply_markup: { inline_keyboard: extra } } : {});
     const r = await sendOrderInvoice(env, { ...o, price });
     return done(send(env, chatId, r.ok
       ? `✅ Счёт на ${price} ⭐${kzt ? ` / ${fmtKzt(kzt)}` : ''} по заказу #${o.id} отправлен.` +
-        (kzt ? '' : '\nKaspi не предложен: включите /kaspi и задайте курс или укажите тенге: <code>/invoice ID звёзды тенге</code>')
+        (kzt ? '' : '\nKaspi и крипта не предложены: включите /kaspi или /crypto и задайте курс, или укажите тенге: <code>/invoice ID звёзды тенге</code>')
       : 'Не удалось отправить счёт.'));
   }
   if ((m = /^\/deliver\s+(\d+)$/i.exec(text))) {
@@ -1585,4 +1637,227 @@ async function onAdminKaspiCommand(env, chatId, uid, text) {
     '<code>/set ID kzt 1500</code> — своя цена плагина в тенге\n\n' +
     '<b>Проверка</b>\n/kaspi list — оплаты на проверке\n' +
     '<code>/kaspi ok ID</code> · <code>/kaspi no ID</code> — подтвердить / отклонить');
+}
+
+// ───────────────────────────── Оплата через @CryptoBot ─────────────────────────────
+// Счёт выставляется в тенге, покупатель платит любой криптовалютой из своего кошелька @CryptoBot.
+// Об оплате бот узнаёт сам: по вебхуку Crypto Pay или по кнопке «Проверить оплату».
+
+const CRYPTO_INVOICE_TTL = 3600; // счёт действует час
+
+async function cryptoApi(env, method, params = {}) {
+  const base = env.CRYPTO_PAY_API || (env.CRYPTO_PAY_NET === 'testnet' ? 'https://testnet-pay.crypt.bot/api' : 'https://pay.crypt.bot/api');
+  const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)]));
+  const res = await fetch(`${base}/${method}?${qs}`, { headers: { 'Crypto-Pay-API-Token': env.CRYPTO_PAY_TOKEN || '' } });
+  const data = await res.json().catch(() => ({ ok: false, error: { name: `HTTP ${res.status}` } }));
+  if (!data.ok) console.error(`Crypto Pay ${method} failed: ${JSON.stringify(data.error)}`);
+  return data;
+}
+
+const payUrl = (inv) => inv.mini_app_invoice_url || inv.bot_invoice_url || inv.pay_url || inv.web_app_invoice_url;
+
+async function startCrypto(env, chatId, from, { pid = null, oid = null }) {
+  const settings = await getSettings(env);
+  const c = cryptoConfig(settings, env);
+  let amount;
+  let item;
+  if (oid) {
+    const o = await getOrder(env, oid);
+    if (!o || o.user_id !== from.id || o.status !== 'invoiced') return 'Этот счёт уже неактуален.';
+    amount = orderKzt(o, c);
+    item = `📝 Заказ #${o.id}: ${esc(o.title)}`;
+  } else {
+    const p = await getProduct(env, pid);
+    if (!p || !p.active) return 'Этот плагин больше не продаётся.';
+    if (await owns(env, from.id, pid)) return 'Вы уже купили этот плагин — он в разделе «📦 Мои покупки».';
+    amount = kztPrice(p, c);
+    item = `🧩 ${esc(p.title)}`;
+  }
+  if (!amount) return 'Оплата криптовалютой сейчас недоступна. Можно оплатить звёздами ⭐';
+
+  // Не плодим счета: если недавно выставлен такой же — показываем его
+  let inv = await env.DB.prepare(
+    `SELECT * FROM crypto_invoices WHERE user_id = ? AND product_id IS ? AND order_id IS ? AND amount_kzt = ?
+       AND status = 'active' AND created_at > ? ORDER BY created_at DESC LIMIT 1`,
+  ).bind(from.id, pid, oid, amount, now() - CRYPTO_INVOICE_TTL + 300).first();
+  if (!inv) {
+    const r = await cryptoApi(env, 'createInvoice', {
+      currency_type: 'fiat',
+      fiat: 'KZT',
+      amount,
+      accepted_assets: c.assets.length ? c.assets.join(',') : undefined,
+      description: (oid ? `Заказ #${oid}` : item.replace(/<[^>]+>|^🧩 /g, '')).slice(0, 1024),
+      payload: oid ? `o:${oid}:${from.id}` : `p:${pid}:${from.id}`,
+      paid_btn_name: env.BOT_USERNAME ? 'openBot' : undefined,
+      paid_btn_url: env.BOT_USERNAME ? `https://t.me/${env.BOT_USERNAME}` : undefined,
+      allow_comments: false,
+      expires_in: CRYPTO_INVOICE_TTL,
+    });
+    if (!r.ok || !payUrl(r.result || {})) return 'Не удалось создать счёт в CryptoBot, попробуйте позже.';
+    await env.DB.prepare(
+      `INSERT INTO crypto_invoices (invoice_id, user_id, username, product_id, order_id, amount_kzt, pay_url, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+    ).bind(r.result.invoice_id, from.id, from.username || null, pid, oid, amount, payUrl(r.result), now()).run();
+    inv = { invoice_id: r.result.invoice_id, pay_url: payUrl(r.result) };
+  }
+  await send(env, chatId,
+    `🪙 <b>Оплата криптовалютой</b>\n${LINE}\n${item}\n💰 Сумма: <b>${fmtKzt(amount)}</b>\n\n` +
+    `Нажмите «Оплатить» — откроется @CryptoBot. Можно платить ${c.assets.length ? esc(c.assets.join(', ')) : 'USDT, TON, BTC и другими монетами'} ` +
+    'по курсу CryptoBot.\n\n' +
+    `⚡ ${oid ? 'Заказ' : 'Файл'} подтвердится автоматически сразу после оплаты. Счёт действует 1 час.`,
+    { reply_markup: { inline_keyboard: [
+      [{ text: `💸 Оплатить ${fmtKzt(amount)}`, url: inv.pay_url }],
+      [btn('🔄 Я оплатил — проверить', `crc:${inv.invoice_id}`)],
+    ] } });
+  return undefined;
+}
+
+// Отмечает счёт оплаченным и выдаёт покупку. Повторные вызовы ничего не делают.
+async function cryptoPaid(env, invoice) {
+  const row = await env.DB.prepare('SELECT * FROM crypto_invoices WHERE invoice_id = ?').bind(invoice.invoice_id).first();
+  if (!row) return false;
+  const r = await env.DB.prepare(
+    "UPDATE crypto_invoices SET status = 'paid', paid_asset = ?, paid_amount = ? WHERE invoice_id = ? AND status != 'paid'",
+  ).bind(invoice.paid_asset || invoice.asset || null, invoice.paid_amount || invoice.amount || null, row.invoice_id).run();
+  if (!r.meta.changes) return true;
+  const paidInfo = invoice.paid_amount && invoice.paid_asset ? ` (${esc(invoice.paid_amount)} ${esc(invoice.paid_asset)})` : '';
+  const who = whoLink(row);
+
+  if (row.order_id) {
+    const u = await env.DB.prepare("UPDATE orders SET status = 'paid', charge_id = ? WHERE id = ? AND status = 'invoiced'")
+      .bind(`crypto_${row.invoice_id}`, row.order_id).run();
+    const o = await getOrder(env, row.order_id);
+    for (const adminId of adminIds(env)) {
+      await send(env, adminId,
+        `🪙 <b>Оплачен заказ #${row.order_id}</b> — ${fmtKzt(row.amount_kzt)}${paidInfo}\n📌 ${esc(o?.title || '')}\n👤 ${who}\n` +
+        (u.meta.changes ? `\nКогда будет готово: <code>/deliver ${row.order_id}</code>`
+          : '\n⚠️ Заказ уже не ждал оплаты (оплачен другим способом?) — проверьте и при необходимости верните деньги.'));
+    }
+    if (u.meta.changes) {
+      await send(env, row.user_id,
+        `✅ <b>Оплата получена!</b>\n\nПриступаем к заказу #${row.order_id} «${esc(o?.title || '')}». Готовый плагин придёт в этот чат.`,
+        { reply_markup: { inline_keyboard: [[btn('💬 Написать по заказу', `ord:msg:${row.order_id}`)]] } });
+    }
+    return true;
+  }
+
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO purchases (user_id, product_id, amount, charge_id, method, amount_kzt, created_at)
+     VALUES (?, ?, 0, ?, 'crypto', ?, ?)`,
+  ).bind(row.user_id, row.product_id, `crypto_${row.invoice_id}`, row.amount_kzt, now()).run();
+  const p = await getProduct(env, row.product_id);
+  for (const adminId of adminIds(env)) {
+    await send(env, adminId,
+      `💰 <b>Новая продажа!</b>\n${LINE}\n🧩 ${esc(p?.title || `#${row.product_id}`)}\n🪙 ${fmtKzt(row.amount_kzt)}${paidInfo}\n` +
+      `👤 ${who} (<code>${row.user_id}</code>)\n🧾 <code>crypto_${row.invoice_id}</code>`);
+  }
+  if (!p) return true;
+  await send(env, row.user_id,
+    `🎉 <b>Оплата получена — спасибо за покупку!</b>\n\nПлагин «${esc(p.title)}» — ниже 👇\n` +
+    'Он навсегда сохранён в разделе «📦 Мои покупки», там же будут обновления.');
+  await sendFile(env, row.user_id, p);
+  return true;
+}
+
+async function onCryptoCallback(q, env, data, chatId) {
+  let m;
+  if ((m = /^cr:(\d+)$/.exec(data))) return startCrypto(env, chatId, q.from, { pid: Number(m[1]) });
+  if ((m = /^cro:(\d+)$/.exec(data))) return startCrypto(env, chatId, q.from, { oid: Number(m[1]) });
+  if ((m = /^crc:(\d+)$/.exec(data))) {
+    const row = await env.DB.prepare('SELECT * FROM crypto_invoices WHERE invoice_id = ? AND user_id = ?').bind(Number(m[1]), q.from.id).first();
+    if (!row) return 'Счёт не найден.';
+    if (row.status === 'paid') return 'Этот счёт уже оплачен ✅';
+    const r = await cryptoApi(env, 'getInvoices', { invoice_ids: row.invoice_id });
+    const inv = r.ok ? r.result?.items?.[0] : null;
+    if (!inv) return 'Не удалось проверить оплату, попробуйте через минуту.';
+    if (inv.status === 'paid') {
+      await cryptoPaid(env, inv);
+      return undefined;
+    }
+    if (inv.status === 'expired') {
+      await env.DB.prepare("UPDATE crypto_invoices SET status = 'expired' WHERE invoice_id = ?").bind(row.invoice_id).run();
+      return 'Счёт истёк. Откройте плагин и нажмите «🪙 Криптой» ещё раз.';
+    }
+    return 'Оплата ещё не поступила. Если вы только что оплатили — подождите минуту и проверьте снова.';
+  }
+  return 'Это действие уже неактуально.';
+}
+
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+// Вебхук Crypto Pay: подпись — HMAC-SHA256 тела запроса, ключ — SHA-256 от токена приложения
+async function cryptoWebhook(request, env) {
+  if (!env.CRYPTO_PAY_TOKEN) return new Response('disabled', { status: 404 });
+  const raw = await request.text();
+  const signature = (request.headers.get('crypto-pay-api-signature') || '').toLowerCase();
+  const enc = new TextEncoder();
+  const keyBytes = await crypto.subtle.digest('SHA-256', enc.encode(env.CRYPTO_PAY_TOKEN));
+  const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  let body;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    return new Response('bad request', { status: 400 });
+  }
+  const candidates = [raw, JSON.stringify(body)];
+  let valid = false;
+  for (const text of candidates) {
+    if (hex(await crypto.subtle.sign('HMAC', key, enc.encode(text))) === signature) valid = true;
+  }
+  if (!signature || !valid) return new Response('bad signature', { status: 401 });
+  if (body.update_type === 'invoice_paid' && body.payload?.invoice_id) {
+    try {
+      await cryptoPaid(env, body.payload);
+    } catch (e) {
+      console.error('crypto payment failed', e?.stack || e);
+      return new Response('retry', { status: 500 }); // Crypto Pay повторит уведомление
+    }
+  }
+  return new Response('ok');
+}
+
+async function onAdminCryptoCommand(env, chatId, text) {
+  const [, sub = '', ...rest] = text.trim().split(/\s+/);
+  const arg = rest.join(' ');
+  const cmd = sub.toLowerCase();
+  const say = (t) => send(env, chatId, t);
+
+  if (cmd === 'on' || cmd === 'off') {
+    await setSetting(env, 'crypto_on', cmd === 'on' ? '1' : '0');
+  } else if (cmd === 'rate') {
+    if (!/^\d+(\.\d+)?$/.test(arg)) return say('Курс — сколько тенге за 1 ⭐, например: <code>/crypto rate 8</code>');
+    await setSetting(env, 'kaspi_rate', Number(arg) > 0 ? arg : null);
+  } else if (cmd === 'assets') {
+    if (!arg) return say('Пример: <code>/crypto assets USDT,TON</code> · все монеты: <code>/crypto assets all</code>');
+    const list = arg.toLowerCase() === 'all' ? '' : arg.toUpperCase().split(/[\s,]+/).filter((a) => /^[A-Z]{2,10}$/.test(a)).join(',');
+    await setSetting(env, 'crypto_assets', list || null);
+  } else if (cmd === 'test') {
+    if (!env.CRYPTO_PAY_TOKEN) return say('Сначала добавьте секрет CRYPTO_PAY_TOKEN в Cloudflare.');
+    const r = await cryptoApi(env, 'getMe');
+    return say(r.ok ? `✅ Связь с CryptoBot есть. Приложение: <b>${esc(r.result?.name || '?')}</b>`
+      : `❌ CryptoBot ответил ошибкой: <code>${esc(JSON.stringify(r.error))}</code>. Проверьте токен.`);
+  } else if (cmd) {
+    return say('Неизвестная команда. Список: /crypto');
+  }
+
+  const c = cryptoConfig(await getSettings(env), env);
+  const { n, k } = await env.DB.prepare(
+    "SELECT COUNT(*) AS n, COALESCE(SUM(amount_kzt), 0) AS k FROM crypto_invoices WHERE status = 'paid'",
+  ).first();
+  const status = !c.token ? '🔴 нет токена — добавьте секрет <code>CRYPTO_PAY_TOKEN</code> в Cloudflare'
+    : c.on ? (c.rate ? '🟢 включена' : '🟡 включена, но не задан курс: /crypto rate 8') : '🔴 выключена';
+  return say(
+    `🪙 <b>Оплата через @CryptoBot</b>\n${LINE}\n` +
+    `Статус: ${status}\n` +
+    (env.CRYPTO_PAY_NET === 'testnet' ? 'Сеть: 🧪 тестовая\n' : '') +
+    `Курс: ${c.rate ? `1 ⭐ = ${c.rate} ₸` : 'не задан'} (общий с Kaspi)\n` +
+    `Монеты: ${c.assets.length ? esc(c.assets.join(', ')) : 'все'}\n` +
+    `Оплачено счетов: <b>${n}</b> на ${fmtKzt(k)}\n\n` +
+    `Вебхук для CryptoBot:\n<code>${esc(env.ORIGIN)}/crypto-webhook</code>\n\n` +
+    '<b>Команды</b>\n' +
+    '/crypto on · /crypto off — включить / выключить\n' +
+    '/crypto test — проверить токен\n' +
+    '/crypto rate 8 — курс: тенге за 1 ⭐\n' +
+    '/crypto assets USDT,TON — какие монеты принимать (all — все)\n' +
+    '<code>/set ID kzt 2000</code> — своя цена плагина в тенге');
 }
