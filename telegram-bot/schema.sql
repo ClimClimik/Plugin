@@ -2,9 +2,9 @@
    Комментарии только в стиле слэш-звёздочка: консоль D1 склеивает строки,
    и комментарии с двумя дефисами ломают запрос. */
 
-CREATE TABLE IF NOT EXISTS products (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL CHECK (platform IN ('pe', 'bedrock', 'both')), version TEXT NOT NULL DEFAULT '', price INTEGER NOT NULL CHECK (price >= 1), file_id TEXT NOT NULL, file_name TEXT NOT NULL DEFAULT '', photo_id TEXT, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS products (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL CHECK (platform IN ('pe', 'bedrock', 'both')), version TEXT NOT NULL DEFAULT '', price INTEGER NOT NULL CHECK (price >= 1), file_id TEXT NOT NULL, file_name TEXT NOT NULL DEFAULT '', photo_id TEXT, price_kzt INTEGER, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
 
-CREATE TABLE IF NOT EXISTS purchases (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, product_id INTEGER NOT NULL, amount INTEGER NOT NULL, charge_id TEXT NOT NULL UNIQUE, refunded INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS purchases (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, product_id INTEGER NOT NULL, amount INTEGER NOT NULL, charge_id TEXT NOT NULL UNIQUE, refunded INTEGER NOT NULL DEFAULT 0, method TEXT NOT NULL DEFAULT 'stars', amount_kzt INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 
 CREATE INDEX IF NOT EXISTS idx_purchases_user ON purchases (user_id, product_id);
 
@@ -20,6 +20,19 @@ CREATE INDEX IF NOT EXISTS idx_orders_user ON orders (user_id);
 /* Кэш file_id картинок бота в Telegram (чтобы не перекачивать их при каждом показе) */
 CREATE TABLE IF NOT EXISTS media (key TEXT PRIMARY KEY, file_id TEXT NOT NULL);
 
+/* Настройки магазина (оплата Kaspi и т.п.) */
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+/* Оплаты через Kaspi: проверяются админом вручную */
+CREATE TABLE IF NOT EXISTS kaspi_payments (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, username TEXT, product_id INTEGER NOT NULL, amount INTEGER NOT NULL, phone TEXT, receipt TEXT, receipt_type TEXT, status TEXT NOT NULL DEFAULT 'review', created_at INTEGER NOT NULL);
+
+CREATE INDEX IF NOT EXISTS idx_kaspi_user ON kaspi_payments (user_id, product_id);
+
 /* Если база создана старой версией (без photo_id), выполните один раз:
    ALTER TABLE products ADD COLUMN photo_id TEXT;
-   CREATE TABLE IF NOT EXISTS media (key TEXT PRIMARY KEY, file_id TEXT NOT NULL); */
+   CREATE TABLE IF NOT EXISTS media (key TEXT PRIMARY KEY, file_id TEXT NOT NULL);
+   Для оплаты Kaspi (база до её появления):
+   ALTER TABLE products ADD COLUMN price_kzt INTEGER;
+   ALTER TABLE purchases ADD COLUMN method TEXT NOT NULL DEFAULT 'stars';
+   ALTER TABLE purchases ADD COLUMN amount_kzt INTEGER NOT NULL DEFAULT 0;
+   и две таблицы выше: settings, kaspi_payments */

@@ -57,6 +57,7 @@ const ADMIN_COMMANDS = [
   { command: 'orders', description: '📝 Заказы плагинов' },
   { command: 'stats', description: '📊 Статистика' },
   { command: 'sales', description: '🧾 Последние продажи' },
+  { command: 'kaspi', description: '💳 Оплата Kaspi' },
   { command: 'cancel', description: '✖️ Отменить действие' },
 ];
 
@@ -173,6 +174,32 @@ const isNew = (p) => now() - p.created_at < NEW_DAYS * 86400;
 const productImage = (env, p) => p.photo_id || image(env, PLATFORMS[p.platform].img);
 const mediaKey = (name) => `${name}:v${ASSET_VERSION}`;
 
+const fmtKzt = (n) => `${String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} ₸`;
+
+// ───── Настройки магазина (таблица settings) ─────
+async function getSettings(env) {
+  const { results } = await env.DB.prepare('SELECT key, value FROM settings').all().catch(() => ({ results: [] }));
+  return Object.fromEntries(results.map((r) => [r.key, r.value]));
+}
+const setSetting = (env, key, value) => (value === null
+  ? env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(key).run()
+  : env.DB.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').bind(key, String(value)).run());
+
+// Оплата Kaspi: режим qr — покупатель платит по QR и присылает чек;
+// режим invoice — покупатель оставляет номер, админ выставляет счёт в Kaspi Pay.
+function kaspiConfig(s) {
+  const mode = s.kaspi_mode === 'invoice' ? 'invoice' : 'qr';
+  const rate = Number(s.kaspi_rate) || 0;
+  const ready = mode === 'invoice' || !!s.kaspi_qr;
+  return { on: s.kaspi_on === '1' && ready, enabled: s.kaspi_on === '1', ready, mode, rate, qr: s.kaspi_qr || '', note: s.kaspi_note || '' };
+}
+// Цена в тенге: своя у плагина или по курсу (звёзды × курс, округление вверх до 10 ₸). 0 — Kaspi недоступен.
+function kztPrice(p, k) {
+  if (!k.on) return 0;
+  if (p.price_kzt > 0) return p.price_kzt;
+  return k.rate > 0 ? Math.ceil((p.price * k.rate) / 10) * 10 : 0;
+}
+
 function plural(n, one, few, many) {
   const m10 = n % 10;
   const m100 = n % 100;
@@ -281,6 +308,7 @@ async function onMessage(msg, env) {
   const text = (msg.text || '').trim();
 
   if (isAdmin(env, from.id) && (await onAdminMessage(msg, text, env))) return;
+  if (!text.startsWith('/') && (await onKaspiMessage(msg, env))) return;
   if (!text.startsWith('/') && (await onOrderMessage(msg, env))) return;
 
   const [rawCmd, arg] = text.split(/\s+/);
@@ -290,7 +318,7 @@ async function onMessage(msg, env) {
 
   if (cmd === '/start') {
     const st = await getState(env, from.id);
-    if (st?.step.startsWith('ord_')) await clearState(env, from.id);
+    if (st?.step.startsWith('ord_') || st?.step.startsWith('kp_')) await clearState(env, from.id);
     await removeLegacyKeyboard(env, chatId);
     const deep = /^p_(\d+)$/.exec(arg || '');
     if (deep) return showProduct(env, chatId, null, from.id, Number(deep[1]), 'all', 0);
@@ -339,6 +367,8 @@ async function onCallback(q, env) {
     notice = await deliver(env, chatId, q.from.id, Number(m[1]));
   } else if ((m = /^ap:(pe|bedrock|both)$/.exec(data)) && isAdmin(env, q.from.id)) {
     await adminPickPlatform(env, chatId, q.from.id, m[1]);
+  } else if (/^kp[a-z]*:/.test(data)) {
+    notice = await onKaspiCallback(q, env, data, chatId, msg);
   } else if (data === 'order' || data.startsWith('ord')) {
     notice = await onOrderCallback(q, env, data, chatId, msg);
   }
@@ -349,12 +379,13 @@ async function onCallback(q, env) {
 
 async function showHome(env, chatId, msg, from) {
   const { n } = await env.DB.prepare('SELECT COUNT(*) AS n FROM products WHERE active = 1').first();
+  const kaspi = kaspiConfig(await getSettings(env));
   const caption =
     `⛏ <b>${esc(shopName(env))}</b>\n${LINE}\n` +
     `Привет, <b>${esc(from?.first_name || 'игрок')}</b>! Здесь плагины для серверов ` +
     '<b>Minecraft PE</b> и <b>Bedrock Edition</b>.\n\n' +
     '⚡ Файл приходит сразу после оплаты\n' +
-    '⭐ Оплата Telegram Stars прямо в чате\n' +
+    (kaspi.on ? '💳 Оплата Telegram Stars ⭐ или Kaspi 🇰🇿\n' : '⭐ Оплата Telegram Stars прямо в чате\n') +
     '♻️ Обновления купленных плагинов — бесплатно\n\n' +
     `🧩 В каталоге: <b>${n}</b> ${plural(n, 'плагин', 'плагина', 'плагинов')}\n\n` +
     'Выберите раздел 👇';
@@ -403,12 +434,13 @@ async function showCatalog(env, chatId, msg, userId, platform, page) {
   return render(env, chatId, msg, image(env, head.img), caption, kb);
 }
 
-function productCaption(p, { sold = 0, bought = false } = {}) {
+function productCaption(p, { sold = 0, bought = false, kzt = 0 } = {}) {
   let head =
     `🧩 <b>${esc(p.title)}</b>${isNew(p) ? '  🆕' : ''}\n${LINE}\n` +
     `${platLabel(p.platform)}\n` +
     (p.version ? `🏷 Версия: <b>${esc(p.version)}</b>\n` : '') +
     `⭐ Цена: <b>${p.price} Stars</b>\n` +
+    (kzt ? `💳 Kaspi: <b>${fmtKzt(kzt)}</b>\n` : '') +
     (sold ? `🔥 Купили: <b>${sold}</b> ${plural(sold, 'раз', 'раза', 'раз')}\n` : '') +
     (bought ? '\n✅ <b>Плагин уже у вас</b> — скачайте актуальную версию кнопкой ниже.\n' : '');
   const budget = CAPTION_LIMIT - visibleLength(head) - 4;
@@ -426,8 +458,10 @@ async function showProduct(env, chatId, msg, userId, id, platform, page) {
     return render(env, chatId, msg, image(env, 'banner'), '😕 Этот плагин больше не продаётся.', [[btn('🏠 Меню', 'home')]]);
   }
   const sold = await soldCount(env, id);
-  const { caption, truncated } = productCaption(p, { sold, bought });
-  const kb = [[bought ? btn('📥 Скачать файл', `dl:${id}`) : btn(`💳 Купить за ${p.price} ⭐`, `buy:${id}`)]];
+  const kzt = bought ? 0 : kztPrice(p, kaspiConfig(await getSettings(env)));
+  const { caption, truncated } = productCaption(p, { sold, bought, kzt });
+  const kb = [[bought ? btn('📥 Скачать файл', `dl:${id}`) : btn(`⭐ Купить за ${p.price} Stars`, `buy:${id}`)]];
+  if (kzt) kb.push([btn(`💳 Kaspi · ${fmtKzt(kzt)}`, `kp:${id}`)]);
   if (truncated) kb.push([btn('📖 Полное описание', `desc:${id}`)]);
   kb.push([btn('⬅️ Назад', `cat:${platform}:${page}`), btn('🏠 Меню', 'home')]);
   return render(env, chatId, msg, productImage(env, p), caption, kb);
@@ -461,6 +495,7 @@ async function showMyPurchases(env, chatId, msg, userId) {
 }
 
 async function showHelp(env, chatId, msg) {
+  const kaspi = kaspiConfig(await getSettings(env));
   const caption =
     `🆘 <b>Помощь</b>\n${LINE}\n` +
     '<b>Как купить плагин?</b>\n' +
@@ -468,6 +503,10 @@ async function showHelp(env, chatId, msg) {
     '2. Нажмите «Купить» и оплатите звёздами ⭐\n' +
     '3. Файл сразу придёт в этот чат\n\n' +
     '<b>Где взять звёзды?</b>\nВ Telegram: Настройки → Мои звёзды → Купить.\n\n' +
+    (kaspi.on
+      ? '<b>Оплата Kaspi</b>\nНажмите «💳 Kaspi» в карточке плагина и следуйте подсказкам. ' +
+        'Мы проверяем оплату вручную — файл придёт сюда сразу после подтверждения.\n\n'
+      : '') +
     '<b>Потеряли файл?</b>\nОн всегда есть в разделе «📦 Мои покупки».\n\n' +
     `<b>Что-то не работает?</b>\nНапишите ${esc(support(env))} — поможем с установкой или вернём звёзды.`;
   const kb = [];
@@ -588,7 +627,8 @@ const ADMIN_HELP =
   '/add — добавить плагин (пошагово)\n' +
   '/products — все плагины с ID и продажами\n' +
   '/set ID поле значение — изменить плагин\n' +
-  '   поля: <code>title</code>, <code>desc</code>, <code>version</code>, <code>price</code>, <code>platform</code> (pe | bedrock | both)\n' +
+  '   поля: <code>title</code>, <code>desc</code>, <code>version</code>, <code>price</code>, <code>platform</code> (pe | bedrock | both),\n' +
+  '   <code>kzt</code> — цена в тенге для Kaspi (<code>-</code> — по курсу)\n' +
   '   пример: <code>/set 3 price 150</code>\n' +
   '/photo ID — сменить картинку карточки\n' +
   '/update ID — загрузить новую версию файла\n' +
@@ -596,7 +636,8 @@ const ADMIN_HELP =
   '<b>Продажи</b>\n' +
   '/stats — статистика\n' +
   '/sales — последние продажи\n' +
-  '/refund ID_платежа — вернуть звёзды покупателю\n\n' +
+  '/refund ID_платежа — вернуть звёзды покупателю\n' +
+  '/kaspi — оплата через Kaspi (настройка и проверка оплат)\n\n' +
   '<b>Заказы плагинов</b>\n' +
   '/orders — активные заказы · /order ID — подробности\n' +
   '/reply ID текст — написать заказчику\n' +
@@ -653,6 +694,7 @@ async function onAdminMessage(msg, text, env) {
         ? `Пришлите новый файл для «${esc(p.title)}».\nПотом обновите версию: <code>/set ${p.id} version 1.1</code>`
         : `Пришлите картинку для «${esc(p.title)}» (лучше 1280×640) или «-», чтобы вернуть обложку раздела.`));
     }
+    if (cmd === '/kaspi') return done(onAdminKaspiCommand(env, chatId, uid, text));
     if ((m = /^\/set\s+(\d+)\s+(\w+)\s+([\s\S]+)$/i.exec(text))) {
       return done(adminSet(env, chatId, Number(m[1]), m[2].toLowerCase(), m[3].trim()));
     }
@@ -683,6 +725,12 @@ async function onAdminMessage(msg, text, env) {
     }
     case 'deliver':
       return done(adminDeliverOrder(env, chatId, uid, msg, d));
+    case 'kaspi_qr': {
+      if (text !== '-' && !photoId) return done(send(env, chatId, 'Пришлите QR-код картинкой (как фото) или «-», чтобы удалить. /cancel — отмена.'));
+      await setSetting(env, 'kaspi_qr', photoId || null);
+      await clearState(env, uid);
+      return done(onAdminKaspiCommand(env, chatId, uid, '/kaspi'));
+    }
     case 'photo': {
       if (text !== '-' && !photoId) return done(send(env, chatId, 'Пришлите картинку (как фото) или «-». /cancel — отмена.'));
       await env.DB.prepare('UPDATE products SET photo_id = ? WHERE id = ?').bind(photoId, d.id).run();
@@ -745,61 +793,65 @@ async function adminSet(env, chatId, id, field, value) {
     version: ['version', () => value.length <= 32, 'до 32 символов'],
     price: ['price', () => /^\d+$/.test(value) && +value >= 1 && +value <= MAX_PRICE, `целое число от 1 до ${MAX_PRICE}`],
     platform: ['platform', () => value in PLATFORMS, 'pe, bedrock или both'],
+    kzt: ['price_kzt', () => value === '-' || (/^\d+$/.test(value) && +value <= 10000000), 'сумма в тенге или «-» (по курсу)'],
   };
   const rule = rules[field];
-  if (!rule) return send(env, chatId, 'Неизвестное поле. Доступно: title, desc, version, price, platform.');
+  if (!rule) return send(env, chatId, 'Неизвестное поле. Доступно: title, desc, version, price, platform, kzt.');
   if (!rule[1]()) return send(env, chatId, `Неверное значение: ${rule[2]}.`);
-  const v = field === 'price' ? Number(value) : field === 'version' && value === '-' ? '' : value;
+  const v = field === 'price' ? Number(value)
+    : field === 'kzt' ? (value === '-' || +value === 0 ? null : Number(value))
+      : field === 'version' && value === '-' ? '' : value;
   await env.DB.prepare(`UPDATE products SET ${rule[0]} = ? WHERE id = ?`).bind(v, id).run();
   return send(env, chatId, `✅ Плагин #${id}: поле ${field} обновлено.`);
 }
 
 async function adminProducts(env, chatId) {
   const { results } = await env.DB.prepare(
-    `SELECT p.id, p.title, p.price, p.platform, p.version, p.active,
+    `SELECT p.id, p.title, p.price, p.price_kzt, p.platform, p.version, p.active,
             (SELECT COUNT(*) FROM purchases pu WHERE pu.product_id = p.id AND pu.refunded = 0) AS sold
      FROM products p ORDER BY p.id`,
   ).all();
   if (!results.length) return send(env, chatId, 'Плагинов пока нет. Добавьте первый: /add');
   return sendLong(env, chatId, [`📋 <b>Плагины</b>\n${LINE}`, ...results.map((p) =>
     `<b>#${p.id}</b> ${p.active ? '' : '🙈 '}${esc(p.title)}${p.version ? ` v${esc(p.version)}` : ''}\n` +
-    `    ${PLATFORMS[p.platform].icon} · ${p.price} ⭐ · продаж: ${p.sold}`)]);
+    `    ${PLATFORMS[p.platform].icon} · ${p.price} ⭐${p.price_kzt ? ` · ${fmtKzt(p.price_kzt)}` : ''} · продаж: ${p.sold}`)]);
 }
 
 async function adminStats(env, chatId) {
   const dayAgo = now() - 86400;
   const weekAgo = now() - 7 * 86400;
   const sum = (since) => env.DB.prepare(
-    'SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS s FROM purchases WHERE refunded = 0 AND created_at >= ?',
+    'SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS s, COALESCE(SUM(amount_kzt), 0) AS k FROM purchases WHERE refunded = 0 AND created_at >= ?',
   ).bind(since).first();
   const [users, total, day, week, top] = await Promise.all([
     env.DB.prepare('SELECT COUNT(*) AS n FROM users').first(),
     sum(0), sum(dayAgo), sum(weekAgo),
     env.DB.prepare(
-      `SELECT p.title, COUNT(*) AS n, SUM(pu.amount) AS s FROM purchases pu JOIN products p ON p.id = pu.product_id
-       WHERE pu.refunded = 0 GROUP BY p.id ORDER BY s DESC LIMIT 5`,
+      `SELECT p.title, COUNT(*) AS n, SUM(pu.amount) AS s, SUM(pu.amount_kzt) AS k FROM purchases pu JOIN products p ON p.id = pu.product_id
+       WHERE pu.refunded = 0 GROUP BY p.id ORDER BY n DESC, s DESC LIMIT 5`,
     ).all(),
   ]);
   const medals = ['🥇', '🥈', '🥉', '4.', '5.'];
-  const topLines = top.results.map((t, i) => `${medals[i]} ${esc(t.title)} — ${t.n} шт. · ${t.s} ⭐`).join('\n');
+  const money = (r) => `${r.s} ⭐${r.k ? ` + ${fmtKzt(r.k)}` : ''}`;
+  const topLines = top.results.map((t, i) => `${medals[i]} ${esc(t.title)} — ${t.n} шт. · ${money(t)}`).join('\n');
   return send(env, chatId,
     `📊 <b>Статистика</b>\n${LINE}\n` +
     `👥 Пользователей: <b>${users.n}</b>\n\n` +
-    `💰 За 24 часа: <b>${day.n}</b> · ${day.s} ⭐\n` +
-    `💰 За 7 дней: <b>${week.n}</b> · ${week.s} ⭐\n` +
-    `💰 Всего: <b>${total.n}</b> · ${total.s} ⭐` +
+    `💰 За 24 часа: <b>${day.n}</b> · ${money(day)}\n` +
+    `💰 За 7 дней: <b>${week.n}</b> · ${money(week)}\n` +
+    `💰 Всего: <b>${total.n}</b> · ${money(total)}` +
     (topLines ? `\n\n🏆 <b>Топ плагинов</b>\n${topLines}` : ''));
 }
 
 async function adminSales(env, chatId) {
   const { results } = await env.DB.prepare(
-    `SELECT pu.charge_id, pu.user_id, pu.amount, pu.refunded, pu.created_at, p.title, u.username
+    `SELECT pu.charge_id, pu.user_id, pu.amount, pu.amount_kzt, pu.method, pu.refunded, pu.created_at, p.title, u.username
      FROM purchases pu LEFT JOIN products p ON p.id = pu.product_id LEFT JOIN users u ON u.id = pu.user_id
      ORDER BY pu.id DESC LIMIT 20`,
   ).all();
   if (!results.length) return send(env, chatId, 'Продаж пока нет.');
   return sendLong(env, chatId, [`🧾 <b>Последние продажи</b>\n${LINE}`, ...results.map((s) =>
-    `${new Date(s.created_at * 1000).toISOString().slice(0, 16).replace('T', ' ')} — ${esc(s.title || '?')} — ${s.amount} ⭐ — ` +
+    `${new Date(s.created_at * 1000).toISOString().slice(0, 16).replace('T', ' ')} — ${esc(s.title || '?')} — ${s.method === 'kaspi' ? `💳 ${fmtKzt(s.amount_kzt)}` : `${s.amount} ⭐`} — ` +
     `${s.username ? '@' + esc(s.username) : s.user_id}${s.refunded ? ' (возврат)' : ''}\n<code>${esc(s.charge_id)}</code>`)]);
 }
 
@@ -818,6 +870,12 @@ async function adminRefund(env, chatId, chargeId) {
     return send(env, chatId, `✅ Возвращено ${o.price} ⭐ по заказу #${o.id}.`);
   }
   if (s.refunded) return send(env, chatId, 'Этот платёж уже возвращён.');
+  if (s.method === 'kaspi') {
+    // Деньги Kaspi бот вернуть не может — админ переводит их сам, бот только закрывает доступ
+    await env.DB.prepare('UPDATE purchases SET refunded = 1 WHERE charge_id = ?').bind(chargeId).run();
+    await send(env, s.user_id, `↩️ Оформлен возврат за «${esc(s.title || 'плагин')}»: ${fmtKzt(s.amount_kzt)} вернутся на ваш Kaspi.`);
+    return send(env, chatId, `✅ Покупка отменена. <b>Верните ${fmtKzt(s.amount_kzt)} покупателю в приложении Kaspi вручную.</b>`);
+  }
   const r = await tg(env, 'refundStarPayment', { user_id: s.user_id, telegram_payment_charge_id: chargeId });
   if (!r.ok) return send(env, chatId, `Не удалось вернуть: ${esc(r.description)}`);
   await env.DB.prepare('UPDATE purchases SET refunded = 1 WHERE charge_id = ?').bind(chargeId).run();
@@ -1211,4 +1269,235 @@ async function adminDeliverOrder(env, chatId, uid, msg, d) {
   if (!r.ok) return send(env, chatId, 'Не удалось отправить файл покупателю.');
   await env.DB.prepare("UPDATE orders SET status = 'done' WHERE id = ?").bind(o.id).run();
   return send(env, chatId, `✅ Плагин по заказу #${o.id} отправлен покупателю.`);
+}
+
+// ───────────────────────────── Оплата Kaspi ─────────────────────────────
+// Kaspi не даёт ботам API для приёма оплаты, поэтому оплата подтверждается админом вручную:
+//   qr      — покупатель сканирует QR магазина, платит и присылает чек;
+//   invoice — покупатель оставляет номер, админ выставляет счёт в Kaspi Pay (номер продавца не виден).
+
+const KASPI_CANCEL_ROW = [btn('✖️ Отменить оплату', 'kp:cancel')];
+const KASPI_CANCEL_TEXT = '✖️ Отмена';
+const getKaspiPayment = (env, id) => env.DB.prepare(
+  'SELECT k.*, p.title FROM kaspi_payments k LEFT JOIN products p ON p.id = k.product_id WHERE k.id = ?',
+).bind(id).first();
+const whoLink = (u) => (u.username ? `@${esc(u.username)}` : `<a href="tg://user?id=${u.user_id ?? u.id}">покупатель</a>`);
+
+function normalizePhone(raw) {
+  let d = String(raw || '').replace(/\D/g, '');
+  if (d.length === 11 && d.startsWith('8')) d = '7' + d.slice(1);
+  if (d.length === 10) d = '7' + d;
+  return /^7\d{10}$/.test(d) ? d : null;
+}
+const fmtPhone = (d) => `+${d[0]} ${d.slice(1, 4)} ${d.slice(4, 7)} ${d.slice(7, 9)} ${d.slice(9)}`;
+
+async function startKaspi(env, chatId, from, id) {
+  const k = kaspiConfig(await getSettings(env));
+  const p = await getProduct(env, id);
+  if (!p || !p.active) return 'Этот плагин больше не продаётся.';
+  if (await owns(env, from.id, id)) return 'Вы уже купили этот плагин — он в разделе «📦 Мои покупки».';
+  const amount = kztPrice(p, k);
+  if (!amount) return 'Оплата через Kaspi сейчас недоступна. Можно оплатить звёздами ⭐';
+  const pending = await env.DB.prepare(
+    "SELECT id FROM kaspi_payments WHERE user_id = ? AND product_id = ? AND status = 'review' LIMIT 1",
+  ).bind(from.id, id).first();
+  if (pending) return `Ваша оплата #${pending.id} уже на проверке — файл придёт сюда сразу после подтверждения.`;
+
+  const head = `💳 <b>Оплата через Kaspi</b>\n${LINE}\n🧩 ${esc(p.title)}\n💰 Сумма: <b>${fmtKzt(amount)}</b>\n\n`;
+  const note = k.note ? `ℹ️ ${esc(k.note)}\n\n` : '';
+  if (k.mode === 'invoice') {
+    await setState(env, from.id, 'kp_phone', { pid: id, amount });
+    await send(env, chatId,
+      head + 'Мы выставим вам счёт прямо в приложении Kaspi — переводить по номеру карты не нужно.\n\n' + note +
+      '📱 Отправьте номер телефона, к которому привязан ваш Kaspi: нажмите кнопку внизу или напишите номер, ' +
+      'например <code>+7 777 123 45 67</code>.', {
+        reply_markup: {
+          keyboard: [[{ text: '📱 Отправить мой номер', request_contact: true }], [{ text: KASPI_CANCEL_TEXT }]],
+          resize_keyboard: true, one_time_keyboard: true,
+        },
+      });
+    return undefined;
+  }
+  await setState(env, from.id, 'kp_receipt', { pid: id, amount });
+  await tg(env, 'sendPhoto', {
+    chat_id: chatId, photo: k.qr, parse_mode: 'HTML',
+    caption: head +
+      '1️⃣ Откройте приложение Kaspi.kz и отсканируйте этот QR-код\n' +
+      `2️⃣ Оплатите ровно <b>${fmtKzt(amount)}</b>\n` +
+      '3️⃣ Пришлите сюда <b>скриншот или PDF чека</b>\n\n' + note +
+      '⏱ Мы проверим оплату и сразу пришлём файл плагина.',
+    reply_markup: { inline_keyboard: [KASPI_CANCEL_ROW] },
+  });
+  return undefined;
+}
+
+// Ответы покупателя в процессе оплаты Kaspi. Возвращает true, если сообщение обработано.
+async function onKaspiMessage(msg, env) {
+  const uid = msg.from.id;
+  const chatId = msg.chat.id;
+  const state = await getState(env, uid);
+  if (!state || !state.step.startsWith('kp_')) return false;
+  const d = state.data;
+  const text = (msg.text || '').trim();
+
+  if (text === KASPI_CANCEL_TEXT) {
+    await clearState(env, uid);
+    return done(send(env, chatId, '✖️ Оплата отменена.', { reply_markup: { remove_keyboard: true } }));
+  }
+  if (state.step === 'kp_phone') {
+    const phone = normalizePhone(msg.contact?.phone_number || text);
+    if (!phone) return done(send(env, chatId, 'Не похоже на казахстанский номер. Пример: <code>+7 777 123 45 67</code>'));
+    return done(submitKaspi(env, chatId, msg.from, d, { phone }));
+  }
+  // kp_receipt
+  const photo = msg.photo?.length ? msg.photo[msg.photo.length - 1].file_id : null;
+  if (!photo && !msg.document) {
+    return done(send(env, chatId, '🧾 Пришлите <b>скриншот или PDF-файл чека</b> из приложения Kaspi.', {
+      reply_markup: { inline_keyboard: [KASPI_CANCEL_ROW] },
+    }));
+  }
+  return done(submitKaspi(env, chatId, msg.from, d, {
+    receipt: photo || msg.document.file_id, receipt_type: photo ? 'photo' : 'document',
+  }));
+}
+
+async function submitKaspi(env, chatId, from, d, { phone = null, receipt = null, receipt_type = null }) {
+  await clearState(env, from.id);
+  const p = await getProduct(env, d.pid);
+  if (!p) return send(env, chatId, 'Плагин не найден.', { reply_markup: { remove_keyboard: true } });
+  const r = await env.DB.prepare(
+    `INSERT INTO kaspi_payments (user_id, username, product_id, amount, phone, receipt, receipt_type, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(from.id, from.username || null, p.id, d.amount, phone, receipt, receipt_type, now()).run();
+  const id = r.meta.last_row_id;
+
+  const caption =
+    `💳 <b>Оплата Kaspi #${id}</b>\n${LINE}\n🧩 ${esc(p.title)}\n💰 <b>${fmtKzt(d.amount)}</b>\n` +
+    `👤 ${whoLink(from)} (<code>${from.id}</code>)\n\n` +
+    (phone
+      ? `📱 Номер для счёта: <code>${fmtPhone(phone)}</code>\n\n👉 Выставьте счёт на ${fmtKzt(d.amount)} в Kaspi Pay на этот номер. ` +
+        'Когда покупатель оплатит — нажмите «✅ Оплачено».'
+      : `👉 Проверьте, что ${fmtKzt(d.amount)} действительно пришли в Kaspi. ` +
+        'Не подтверждайте только по скриншоту — чек легко подделать.');
+  const reply_markup = { inline_keyboard: [[btn('✅ Оплачено', `kpa:${id}`), btn('❌ Отклонить', `kpr:${id}`)]] };
+  for (const adminId of adminIds(env)) {
+    if (receipt) {
+      const field = receipt_type === 'photo' ? 'photo' : 'document';
+      await tg(env, receipt_type === 'photo' ? 'sendPhoto' : 'sendDocument',
+        { chat_id: adminId, [field]: receipt, caption, parse_mode: 'HTML', reply_markup });
+    } else {
+      await send(env, adminId, caption, { reply_markup });
+    }
+  }
+  return send(env, chatId, phone
+    ? `📨 <b>Заявка #${id} принята!</b>\n\nСкоро мы выставим счёт на <b>${fmtKzt(d.amount)}</b> на номер ${fmtPhone(phone)} — ` +
+      'он придёт в приложение Kaspi. После оплаты файл плагина придёт в этот чат.'
+    : `🧾 <b>Чек получен!</b> Заявка #${id}.\n\nПроверяем оплату — файл плагина придёт в этот чат сразу после подтверждения.`,
+  { reply_markup: { remove_keyboard: true } });
+}
+
+async function kaspiDecision(env, id, approve) {
+  const r = await env.DB.prepare("UPDATE kaspi_payments SET status = ? WHERE id = ? AND status = 'review'")
+    .bind(approve ? 'approved' : 'rejected', id).run();
+  const k = await getKaspiPayment(env, id);
+  if (!k) return 'Оплата не найдена.';
+  if (!r.meta.changes) return `Оплата #${id} уже обработана (${k.status === 'approved' ? 'подтверждена' : 'отклонена'}).`;
+  if (!approve) {
+    await send(env, k.user_id,
+      `❌ <b>Оплата #${id} не подтверждена</b>\n\nМы не нашли платёж ${fmtKzt(k.amount)} за «${esc(k.title || 'плагин')}». ` +
+      `Если вы оплатили — напишите ${esc(support(env))} и приложите чек.`);
+    return `Оплата #${id} отклонена, покупатель уведомлён.`;
+  }
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO purchases (user_id, product_id, amount, charge_id, method, amount_kzt, created_at)
+     VALUES (?, ?, 0, ?, 'kaspi', ?, ?)`,
+  ).bind(k.user_id, k.product_id, `kaspi_${id}`, k.amount, now()).run();
+  const p = await getProduct(env, k.product_id);
+  if (!p) return `Оплата #${id} подтверждена, но плагин удалён — свяжитесь с покупателем.`;
+  await send(env, k.user_id,
+    `🎉 <b>Оплата подтверждена — спасибо за покупку!</b>\n\nПлагин «${esc(p.title)}» — ниже 👇\n` +
+    'Он навсегда сохранён в разделе «📦 Мои покупки», там же будут обновления.');
+  const sent = await sendFile(env, k.user_id, p);
+  return sent.ok
+    ? `✅ Оплата #${id} подтверждена, файл отправлен.`
+    : `✅ Оплата #${id} подтверждена, но файл не отправился (бот заблокирован?). Покупка есть в «Мои покупки».`;
+}
+
+async function onKaspiCallback(q, env, data, chatId, msg) {
+  let m;
+  if ((m = /^kp:(\d+)$/.exec(data))) return startKaspi(env, chatId, q.from, Number(m[1]));
+  if (data === 'kp:cancel') {
+    const st = await getState(env, q.from.id);
+    if (st?.step.startsWith('kp_')) await clearState(env, q.from.id);
+    if (msg) await tg(env, 'deleteMessage', { chat_id: chatId, message_id: msg.message_id });
+    await send(env, chatId, '✖️ Оплата отменена.', { reply_markup: { remove_keyboard: true } });
+    return undefined;
+  }
+  if ((m = /^kp(a|r):(\d+)$/.exec(data)) && isAdmin(env, q.from.id)) {
+    const notice = await kaspiDecision(env, Number(m[2]), m[1] === 'a');
+    if (msg) await tg(env, 'editMessageReplyMarkup', { chat_id: chatId, message_id: msg.message_id, reply_markup: { inline_keyboard: [] } });
+    return notice;
+  }
+  return 'Это действие уже неактуально.';
+}
+
+async function onAdminKaspiCommand(env, chatId, uid, text) {
+  const [, sub = '', ...rest] = text.trim().split(/\s+/);
+  const arg = rest.join(' ');
+  const cmd = sub.toLowerCase();
+  const say = (t) => send(env, chatId, t);
+
+  if (cmd === 'on' || cmd === 'off') {
+    await setSetting(env, 'kaspi_on', cmd === 'on' ? '1' : '0');
+  } else if (cmd === 'mode') {
+    if (!['qr', 'invoice'].includes(arg)) return say('Режим: <code>/kaspi mode qr</code> или <code>/kaspi mode invoice</code>');
+    await setSetting(env, 'kaspi_mode', arg);
+  } else if (cmd === 'rate') {
+    if (!/^\d+(\.\d+)?$/.test(arg)) return say('Курс — сколько тенге за 1 ⭐, например: <code>/kaspi rate 10</code> (0 — выключить)');
+    await setSetting(env, 'kaspi_rate', Number(arg) > 0 ? arg : null);
+  } else if (cmd === 'note') {
+    if (!arg) return say('Пример: <code>/kaspi note Оплата проверяется с 10:00 до 23:00</code> · удалить: <code>/kaspi note -</code>');
+    await setSetting(env, 'kaspi_note', arg === '-' ? null : arg.slice(0, 300));
+  } else if (cmd === 'qr') {
+    await setState(env, uid, 'kaspi_qr');
+    return say('Пришлите картинку QR-кода для оплаты (как фото). Обрежьте её так, чтобы на ней не было вашего номера.\n«-» — удалить QR, /cancel — отмена.');
+  } else if (cmd === 'list') {
+    const { results } = await env.DB.prepare(
+      `SELECT k.*, p.title FROM kaspi_payments k LEFT JOIN products p ON p.id = k.product_id
+       WHERE k.status = 'review' ORDER BY k.id LIMIT 40`,
+    ).all();
+    if (!results.length) return say('Оплат на проверке нет.');
+    return sendLong(env, chatId, [`💳 <b>Оплаты Kaspi на проверке</b>\n${LINE}`, ...results.map((k) =>
+      `<b>#${k.id}</b> ${esc(k.title || '?')} — ${fmtKzt(k.amount)} — ${whoLink(k)}` +
+      (k.phone ? ` · 📱 ${fmtPhone(k.phone)}` : ' · 🧾 чек') +
+      `\n    ✅ <code>/kaspi ok ${k.id}</code>  ❌ <code>/kaspi no ${k.id}</code>`)]);
+  } else if (cmd === 'ok' || cmd === 'no') {
+    if (!/^\d+$/.test(arg)) return say(`Формат: <code>/kaspi ${cmd} ID</code>`);
+    return say(await kaspiDecision(env, Number(arg), cmd === 'ok'));
+  } else if (cmd) {
+    return say('Неизвестная команда. Список: /kaspi');
+  }
+
+  const k = kaspiConfig(await getSettings(env));
+  const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM kaspi_payments WHERE status = 'review'").first();
+  const status = !k.enabled ? '🔴 выключена'
+    : k.ready ? '🟢 включена' : '🟡 включена, но нет QR-кода — загрузите: /kaspi qr';
+  return say(
+    `💳 <b>Оплата Kaspi</b>\n${LINE}\n` +
+    `Статус: ${status}\n` +
+    `Режим: ${k.mode === 'qr' ? '🔳 QR-код + чек от покупателя' : '🧾 счёт в Kaspi Pay на номер покупателя'}\n` +
+    `Курс: ${k.rate ? `1 ⭐ = ${k.rate} ₸` : 'не задан — цены только через <code>/set ID kzt</code>'}\n` +
+    `QR-код: ${k.qr ? 'загружен' : 'нет'}\n` +
+    (k.note ? `Подсказка: ${esc(k.note)}\n` : '') +
+    `На проверке: <b>${n}</b>${n ? ' — /kaspi list' : ''}\n\n` +
+    '<b>Настройка</b>\n' +
+    '/kaspi on · /kaspi off — включить / выключить\n' +
+    '/kaspi mode qr — покупатель платит по QR и шлёт чек\n' +
+    '/kaspi mode invoice — вы выставляете счёт в Kaspi Pay (нужен ИП)\n' +
+    '/kaspi rate 10 — курс: тенге за 1 ⭐\n' +
+    '/kaspi qr — загрузить QR-код\n' +
+    '/kaspi note текст — подсказка покупателю\n' +
+    '<code>/set ID kzt 1500</code> — своя цена плагина в тенге\n\n' +
+    '<b>Проверка</b>\n/kaspi list — оплаты на проверке\n' +
+    '<code>/kaspi ok ID</code> · <code>/kaspi no ID</code> — подтвердить / отклонить');
 }

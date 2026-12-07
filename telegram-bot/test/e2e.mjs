@@ -310,6 +310,101 @@ try {
     await text(ADMIN, '/refund CHARGE_1'); assert.match(texts(), /уже возвращён/);
   });
 
+  await step('kaspi: hidden until configured, then shown on card', async () => {
+    await click(BUYER, 'p:1:all:0');
+    assert.ok(!screen().data.some((d) => d?.startsWith('kp:')));
+    await text(ADMIN, '/kaspi'); assert.match(texts(), /выключена/);
+    await text(ADMIN, '/kaspi on'); assert.match(texts(), /нет QR-кода/);
+    await text(ADMIN, '/kaspi rate 10');
+    await click(BUYER, 'p:1:all:0');
+    assert.ok(!screen().data.includes('kp:1')); // без QR в режиме qr оплата не показывается
+    await text(ADMIN, '/kaspi qr');
+    await photoMsg(ADMIN, 'QR_IMG');
+    assert.match(texts(), /🟢 включена/);
+    assert.match(texts(), /1 ⭐ = 10 ₸/);
+    await click(BUYER, 'p:1:all:0');
+    assert.match(screen().caption, /Kaspi: <b>700 ₸<\/b>/); // 70 ⭐ × 10
+    assert.equal(screen().kb[1][0].text, '💳 Kaspi · 700 ₸');
+    await text(ADMIN, '/set 1 kzt 1500');
+    await click(BUYER, 'p:1:all:0');
+    assert.match(screen().caption, /Kaspi: <b>1 500 ₸<\/b>/);
+    await click(BUYER, 'home');
+    assert.match(screen().caption, /или Kaspi/);
+  });
+
+  await step('kaspi qr mode: QR, receipt, admin approves, file delivered', async () => {
+    await click(BUYER, 'kp:1');
+    const qr = call('sendPhoto').params;
+    assert.equal(qr.photo, 'QR_IMG');
+    assert.match(qr.caption, /1 500 ₸/);
+    assert.deepEqual(qr.reply_markup.inline_keyboard, [[{ text: '✖️ Отменить оплату', callback_data: 'kp:cancel' }]]);
+    await text(BUYER, 'я оплатил'); assert.match(texts(), /скриншот или PDF/);
+    await photoMsg(BUYER, 'RECEIPT');
+    assert.ok(calls.some((c) => c.params.chat_id == BUYER && /Чек получен/.test(c.params.text)));
+    const adm = calls.find((c) => c.method === 'sendPhoto' && c.params.chat_id == ADMIN).params;
+    assert.equal(adm.photo, 'RECEIPT');
+    assert.match(adm.caption, /Оплата Kaspi #1/);
+    assert.match(adm.caption, /подделать/);
+    assert.deepEqual(adm.reply_markup.inline_keyboard[0].map((b) => b.callback_data), ['kpa:1', 'kpr:1']);
+    await click(BUYER, 'kp:1');
+    assert.match(call('answerCallbackQuery').params.text, /уже на проверке/);
+    await click(3003, 'kpa:1'); // не админ
+    assert.ok(!call('sendDocument'));
+    await click(ADMIN, 'kpa:1');
+    assert.equal(call('sendDocument').params.chat_id, BUYER);
+    assert.equal(call('sendDocument').params.document, 'FILE_V2');
+    assert.ok(calls.some((c) => c.params.chat_id == BUYER && /Оплата подтверждена/.test(c.params.text)));
+    assert.ok(call('editMessageReplyMarkup'));
+    await click(ADMIN, 'kpa:1');
+    assert.match(call('answerCallbackQuery').params.text, /уже обработана/);
+    assert.ok(!call('sendDocument'));
+    await click(BUYER, 'p:1:all:0');
+    assert.equal(screen().data[0], 'dl:1');
+  });
+
+  await step('kaspi: stats, sales and manual refund', async () => {
+    await text(ADMIN, '/stats'); assert.match(texts(), /Всего: <b>1<\/b> · 0 ⭐ \+ 1 500 ₸/);
+    await text(ADMIN, '/sales'); assert.match(texts(), /💳 1 500 ₸/); assert.match(texts(), /kaspi_1/);
+    await text(ADMIN, '/refund kaspi_1');
+    assert.ok(!call('refundStarPayment'));
+    assert.match(texts(), /Верните 1 500 ₸/);
+    assert.ok(calls.some((c) => c.params.chat_id == BUYER && /вернутся на ваш Kaspi/.test(c.params.text)));
+  });
+
+  await step('kaspi invoice mode: phone, admin list, reject', async () => {
+    await text(ADMIN, '/kaspi mode invoice');
+    await click(BUYER, 'kp:1');
+    const ask = call('sendMessage').params;
+    assert.equal(ask.reply_markup.keyboard[0][0].request_contact, true);
+    await text(BUYER, '123'); assert.match(texts(), /Не похоже/);
+    await update({ message: { message_id: 1, from: user(BUYER), chat: { id: BUYER, type: 'private' },
+      contact: { phone_number: '87771234567', user_id: BUYER } } });
+    const adm = calls.find((c) => c.params.chat_id == ADMIN).params;
+    assert.match(adm.text, /\+7 777 123 45 67/);
+    assert.match(adm.text, /Kaspi Pay/);
+    assert.ok(calls.some((c) => c.params.chat_id == BUYER && /Заявка #2 принята/.test(c.params.text) && c.params.reply_markup.remove_keyboard));
+    await text(ADMIN, '/kaspi list'); assert.match(texts(), /#2<\/b> SuperShop — 1 500 ₸/);
+    await text(ADMIN, '/kaspi no 2');
+    assert.ok(calls.some((c) => c.params.chat_id == BUYER && /не подтверждена/.test(c.params.text)));
+    await text(ADMIN, '/kaspi no 2'); assert.match(texts(), /уже обработана/);
+  });
+
+  await step('kaspi: cancel and turning off', async () => {
+    await click(BUYER, 'kp:1');
+    await text(BUYER, '✖️ Отмена'); assert.match(texts(), /Оплата отменена/);
+    await text(BUYER, 'просто текст');
+    assert.match(screen().caption, /Выберите раздел/);
+    await text(ADMIN, '/kaspi mode qr');
+    await click(BUYER, 'kp:1');
+    await click(BUYER, 'kp:cancel');
+    assert.ok(call('deleteMessage'));
+    await text(ADMIN, '/kaspi off');
+    await click(BUYER, 'p:1:all:0');
+    assert.ok(!screen().data.includes('kp:1'));
+    await click(BUYER, 'kp:1');
+    assert.match(call('answerCallbackQuery').params.text, /недоступна/);
+  });
+
   await step('custom order: info screen and menu button', async () => {
     await click(BUYER, 'home');
     assert.ok(screen().data.includes('order'));
