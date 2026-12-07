@@ -1,28 +1,84 @@
 // Telegram-бот магазина плагинов для Minecraft Pocket Edition / Bedrock Edition.
 // Работает на Cloudflare Workers (без VPS), данные хранятся в Cloudflare D1,
 // файлы плагинов хранятся в самом Telegram (по file_id), оплата — Telegram Stars.
+//
+// Интерфейс «в одном сообщении»: меню, каталог и карточки плагинов показываются
+// в одном сообщении с картинкой, которое редактируется при нажатии кнопок.
 
-const PLATFORMS = {
-  pe: '📱 Pocket Edition',
-  bedrock: '🧱 Bedrock Edition',
-  both: '📱🧱 PE + Bedrock',
-};
+import bannerJpg from '../public/banner.jpg';
+import peJpg from '../public/pe.jpg';
+import bedrockJpg from '../public/bedrock.jpg';
+import avatarJpg from '../public/avatar.jpg';
+
+const IMAGES = { banner: bannerJpg, pe: peJpg, bedrock: bedrockJpg, avatar: avatarJpg };
+const ASSET_VERSION = 1; // увеличьте после замены картинок в public/, чтобы Telegram их перекачал
 const PAGE_SIZE = 8;
 const MAX_PRICE = 100000;
+const NEW_DAYS = 14; // сколько дней плагин помечается 🆕
+const LINE = '━━━━━━━━━━━━━━━━';
+const CAPTION_LIMIT = 1000; // лимит подписи к фото в Telegram — 1024 символа
 
-const BTN_CATALOG = '🛒 Каталог';
-const BTN_MY = '📦 Мои покупки';
-const BTN_SUPPORT = '🆘 Поддержка';
-const MAIN_KEYBOARD = {
-  keyboard: [[{ text: BTN_CATALOG }, { text: BTN_MY }], [{ text: BTN_SUPPORT }]],
-  resize_keyboard: true,
+const PLATFORMS = {
+  pe: {
+    icon: '📱', name: 'Pocket Edition', img: 'pe',
+    about: 'Плагины для серверов на ядре PocketMine-MP.',
+    install: 'Положите файл в папку <code>plugins</code> сервера и перезапустите сервер.',
+  },
+  bedrock: {
+    icon: '🧱', name: 'Bedrock Edition', img: 'bedrock',
+    about: 'Аддоны и плагины для Minecraft Bedrock Edition.',
+    install: 'Откройте файл .mcpack / .mcaddon на устройстве — игра импортирует его сама. Для сервера положите файл в папку пакетов.',
+  },
+  both: {
+    icon: '📱🧱', name: 'PE + Bedrock', img: 'banner',
+    about: '',
+    install: 'Инструкция по установке — в описании плагина.',
+  },
 };
+const platLabel = (p) => `${PLATFORMS[p].icon} ${PLATFORMS[p].name}`;
+
+// Старые кнопки нижней клавиатуры (из первой версии бота) продолжают работать
+const LEGACY_BUTTONS = { '🛒 Каталог': 'home', '📦 Мои покупки': 'my', '🆘 Поддержка': 'help' };
+
+const USER_COMMANDS = [
+  { command: 'start', description: '🏠 Главное меню' },
+  { command: 'catalog', description: '🛒 Каталог плагинов' },
+  { command: 'my', description: '📦 Мои покупки' },
+  { command: 'paysupport', description: '🆘 Помощь и поддержка' },
+  { command: 'terms', description: '📄 Условия продажи' },
+];
+const ADMIN_COMMANDS = [
+  { command: 'admin', description: '🛠 Админ-панель' },
+  { command: 'add', description: '➕ Добавить плагин' },
+  { command: 'products', description: '📋 Все плагины' },
+  { command: 'stats', description: '📊 Статистика' },
+  { command: 'sales', description: '🧾 Последние продажи' },
+  { command: 'cancel', description: '✖️ Отменить действие' },
+];
+
+const BOT_DESCRIPTION =
+  '⛏ Магазин плагинов для серверов Minecraft Pocket Edition и Bedrock Edition.\n\n' +
+  '🧩 Плагины для PocketMine-MP и аддоны Bedrock\n' +
+  '⚡ Файл приходит сразу после оплаты\n' +
+  '⭐ Оплата Telegram Stars прямо в чате\n' +
+  '♻️ Обновления купленных плагинов — бесплатно\n\n' +
+  'Нажмите «Запустить», чтобы открыть каталог 👇';
+const BOT_SHORT_DESCRIPTION = '⛏ Плагины для Minecraft PE и Bedrock. Оплата Stars ⭐, файл сразу после покупки.';
 
 // ───────────────────────────── HTTP-вход ─────────────────────────────
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, rawEnv) {
     const url = new URL(request.url);
+    // Публичный адрес воркера нужен, чтобы отдавать Telegram ссылки на картинки
+    const env = Object.assign(Object.create(rawEnv), { ORIGIN: rawEnv.PUBLIC_URL || url.origin });
+
+    const img = /^\/(\w+)\.jpg$/.exec(url.pathname);
+    if (request.method === 'GET' && img && IMAGES[img[1]]) {
+      return new Response(IMAGES[img[1]], {
+        headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=86400' },
+      });
+    }
 
     if (request.method === 'POST' && url.pathname === '/webhook') {
       if (!env.WEBHOOK_SECRET || request.headers.get('X-Telegram-Bot-Api-Secret-Token') !== env.WEBHOOK_SECRET) {
@@ -48,26 +104,42 @@ export default {
       if (!env.WEBHOOK_SECRET || url.searchParams.get('secret') !== env.WEBHOOK_SECRET) {
         return new Response('forbidden', { status: 403 });
       }
-      const webhook = await tg(env, 'setWebhook', {
-        url: `${url.origin}/webhook`,
-        secret_token: env.WEBHOOK_SECRET,
-        allowed_updates: ['message', 'callback_query', 'pre_checkout_query'],
-      });
-      const commands = await tg(env, 'setMyCommands', {
-        commands: [
-          { command: 'start', description: 'Главное меню' },
-          { command: 'catalog', description: 'Каталог плагинов' },
-          { command: 'my', description: 'Мои покупки' },
-          { command: 'paysupport', description: 'Помощь с оплатой' },
-          { command: 'terms', description: 'Условия продажи' },
-        ],
-      });
-      return Response.json({ webhook, commands });
+      return Response.json(await setup(env, url));
     }
 
     return new Response('Minecraft plugin shop bot is running');
   },
 };
+
+// Подключает вебхук и оформляет профиль бота (описание, команды, аватар).
+async function setup(env, url) {
+  const out = {};
+  out.webhook = await tg(env, 'setWebhook', {
+    url: `${env.ORIGIN}/webhook`,
+    secret_token: env.WEBHOOK_SECRET,
+    allowed_updates: ['message', 'callback_query', 'pre_checkout_query'],
+  });
+  out.commands = await tg(env, 'setMyCommands', { commands: USER_COMMANDS });
+  for (const id of adminIds(env)) {
+    out[`admin_commands_${id}`] = await tg(env, 'setMyCommands', {
+      commands: [...USER_COMMANDS, ...ADMIN_COMMANDS], scope: { type: 'chat', chat_id: Number(id) },
+    });
+  }
+  out.description = await tg(env, 'setMyDescription', { description: BOT_DESCRIPTION.slice(0, 512) });
+  out.short_description = await tg(env, 'setMyShortDescription', { short_description: BOT_SHORT_DESCRIPTION.slice(0, 120) });
+  // Аватар ставится только по явному запросу: каждая установка добавляет фото в историю профиля
+  if (url.searchParams.get('avatar') === '1') out.avatar = await setAvatar(env);
+  return out;
+}
+
+async function setAvatar(env) {
+  const form = new FormData();
+  form.append('photo', JSON.stringify({ type: 'static', photo: 'attach://avatar' }));
+  form.append('avatar', new Blob([IMAGES.avatar], { type: 'image/jpeg' }), 'avatar.jpg');
+  const base = env.TG_API || 'https://api.telegram.org';
+  const r = await fetch(`${base}/bot${env.BOT_TOKEN}/setMyProfilePhoto`, { method: 'POST', body: form });
+  return r.json().catch(() => ({ ok: false, description: `HTTP ${r.status}` }));
+}
 
 // ───────────────────────────── Утилиты ─────────────────────────────
 
@@ -84,25 +156,61 @@ async function tg(env, method, params) {
 }
 
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const visibleLength = (html) => html.replace(/<[^>]+>/g, '').replace(/&(lt|gt|amp);/g, '_').length;
 const now = () => Math.floor(Date.now() / 1000);
-const isAdmin = (env, id) =>
-  (env.ADMIN_IDS || '').split(',').map((s) => s.trim()).filter(Boolean).includes(String(id));
+const adminIds = (env) => (env.ADMIN_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
+const isAdmin = (env, id) => adminIds(env).includes(String(id));
 const support = (env) => env.SUPPORT_CONTACT || 'администратору магазина';
+const shopName = (env) => env.SHOP_NAME || 'Minecraft Plugins Shop';
+const imageUrl = (env, name) => `${env.ORIGIN}/${name}.jpg?v=${ASSET_VERSION}`;
+const image = (env, name) => ({ asset: name }); // картинка бота: при показе берётся из кэша file_id или по ссылке
+const isNew = (p) => now() - p.created_at < NEW_DAYS * 86400;
+const productImage = (env, p) => p.photo_id || image(env, PLATFORMS[p.platform].img);
+const mediaKey = (name) => `${name}:v${ASSET_VERSION}`;
+
+function plural(n, one, few, many) {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+  return many;
+}
+
+const btn = (text, data) => ({ text, callback_data: data });
 
 function send(env, chatId, text, extra = {}) {
   return tg(env, 'sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', disable_web_page_preview: true, ...extra });
 }
 
-// Редактирует сообщение с кнопками, а если это невозможно — отправляет новое.
-async function show(env, chatId, msgId, text, replyMarkup) {
-  if (msgId) {
-    const r = await tg(env, 'editMessageText', {
-      chat_id: chatId, message_id: msgId, text, parse_mode: 'HTML',
-      disable_web_page_preview: true, reply_markup: replyMarkup,
-    });
+// Показывает экран: редактирует текущее сообщение с картинкой или отправляет новое.
+// photo — file_id/ссылка или { asset: 'banner' } для встроенных картинок бота.
+async function render(env, chatId, msg, photo, caption, keyboard) {
+  const reply_markup = { inline_keyboard: keyboard };
+  const attempt = async (media) => {
+    if (msg?.photo) {
+      const r = await tg(env, 'editMessageMedia', {
+        chat_id: chatId, message_id: msg.message_id,
+        media: { type: 'photo', media, caption, parse_mode: 'HTML' }, reply_markup,
+      });
+      if (r.ok || /not modified/i.test(r.description || '')) return r;
+    }
+    return tg(env, 'sendPhoto', { chat_id: chatId, photo: media, caption, parse_mode: 'HTML', reply_markup });
+  };
+  if (typeof photo === 'string') return attempt(photo);
+
+  // Встроенная картинка: после первой отправки Telegram отдаёт file_id — дальше используем его.
+  const key = mediaKey(photo.asset);
+  const cached = await env.DB.prepare('SELECT file_id FROM media WHERE key = ?').bind(key).first().catch(() => null);
+  if (cached) {
+    const r = await attempt(cached.file_id);
     if (r.ok || /not modified/i.test(r.description || '')) return r;
   }
-  return send(env, chatId, text, { reply_markup: replyMarkup });
+  const r = await attempt(imageUrl(env, photo.asset));
+  const fileId = r.ok && r.result?.photo?.length ? r.result.photo[r.result.photo.length - 1].file_id : null;
+  if (fileId) {
+    await env.DB.prepare('INSERT OR REPLACE INTO media (key, file_id) VALUES (?, ?)').bind(key, fileId).run().catch(() => {});
+  }
+  return r;
 }
 
 // Telegram ограничивает сообщение 4096 символами — длинные списки режем на части.
@@ -127,6 +235,11 @@ async function owns(env, userId, productId) {
     'SELECT 1 AS x FROM purchases WHERE user_id = ? AND product_id = ? AND refunded = 0 LIMIT 1',
   ).bind(userId, productId).first();
   return !!row;
+}
+
+async function soldCount(env, productId) {
+  const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM purchases WHERE product_id = ? AND refunded = 0').bind(productId).first();
+  return row.n;
 }
 
 function saveUser(env, from) {
@@ -167,51 +280,50 @@ async function onMessage(msg, env) {
   const [rawCmd, arg] = text.split(/\s+/);
   const cmd = (rawCmd || '').toLowerCase().replace(/@.*$/, '');
   const chatId = msg.chat.id;
+  const legacy = LEGACY_BUTTONS[text];
 
   if (cmd === '/start') {
+    await removeLegacyKeyboard(env, chatId);
     const deep = /^p_(\d+)$/.exec(arg || '');
     if (deep) return showProduct(env, chatId, null, from.id, Number(deep[1]), 'all', 0);
-    return send(env, chatId,
-      `Привет, ${esc(from.first_name || 'игрок')}! 👋\n\n` +
-      'Здесь продаются плагины для <b>Minecraft Pocket Edition</b> и <b>Bedrock Edition</b>.\n' +
-      'Оплата — Telegram Stars ⭐, файл приходит сразу после оплаты.\n\n' +
-      'Откройте каталог кнопкой ниже.',
-      { reply_markup: MAIN_KEYBOARD });
+    return showHome(env, chatId, null, from);
   }
-  if (cmd === '/catalog' || text === BTN_CATALOG) return showPlatforms(env, chatId, null);
-  if (cmd === '/my' || text === BTN_MY) return showMyPurchases(env, chatId, from.id);
-  if (cmd === '/paysupport' || cmd === '/support' || text === BTN_SUPPORT) {
-    return send(env, chatId,
-      '🆘 <b>Поддержка</b>\n\n' +
-      `Проблемы с оплатой, файлом или работой плагина — пишите ${esc(support(env))}.\n` +
-      'Укажите название плагина и, если это вопрос об оплате, время покупки.\n\n' +
-      'Купленные плагины всегда можно скачать заново в разделе «📦 Мои покупки».');
-  }
-  if (cmd === '/terms') {
-    return send(env, chatId,
-      '📄 <b>Условия продажи</b>\n\n' +
-      '• Товар — цифровой файл плагина, он выдаётся сразу после оплаты.\n' +
-      '• Перед покупкой проверьте платформу и версию в карточке плагина.\n' +
-      '• Если плагин не работает и проблему не удаётся решить, возможен возврат Stars ' +
-      `по обращению в поддержку (${esc(support(env))}).\n` +
-      '• Перепродажа и публикация файлов плагинов запрещены.');
-  }
-  return send(env, chatId, 'Выберите действие в меню 👇', { reply_markup: MAIN_KEYBOARD });
+  if (cmd === '/catalog' || legacy === 'home') return showHome(env, chatId, null, from);
+  if (cmd === '/my' || legacy === 'my') return showMyPurchases(env, chatId, null, from.id);
+  if (cmd === '/paysupport' || cmd === '/support' || cmd === '/help' || legacy === 'help') return showHelp(env, chatId, null);
+  if (cmd === '/terms') return showTerms(env, chatId, null);
+  return showHome(env, chatId, null, from);
+}
+
+// Убирает нижнюю клавиатуру первой версии бота: теперь всё управление — кнопками под сообщением.
+async function removeLegacyKeyboard(env, chatId) {
+  const r = await send(env, chatId, '⛏', { reply_markup: { remove_keyboard: true } });
+  if (r.ok) await tg(env, 'deleteMessage', { chat_id: chatId, message_id: r.result.message_id });
 }
 
 async function onCallback(q, env) {
   const data = q.data || '';
   const chatId = q.message?.chat?.id ?? q.from.id;
-  const msgId = q.message?.message_id ?? null;
+  const msg = q.message?.message_id ? q.message : null;
   let notice;
   let m;
 
-  if (data === 'plat') {
-    await showPlatforms(env, chatId, msgId);
+  if (data === 'home' || data === 'plat') {
+    await showHome(env, chatId, msg, q.from);
   } else if ((m = /^cat:(pe|bedrock|all):(\d+)$/.exec(data))) {
-    await showCatalog(env, chatId, msgId, m[1], Number(m[2]));
+    await showCatalog(env, chatId, msg, q.from.id, m[1], Number(m[2]));
   } else if ((m = /^p:(\d+):(pe|bedrock|all):(\d+)$/.exec(data))) {
-    await showProduct(env, chatId, msgId, q.from.id, Number(m[1]), m[2], Number(m[3]));
+    await showProduct(env, chatId, msg, q.from.id, Number(m[1]), m[2], Number(m[3]));
+  } else if ((m = /^desc:(\d+)$/.exec(data))) {
+    await showFullDescription(env, chatId, Number(m[1]));
+  } else if (data === 'close') {
+    await tg(env, 'deleteMessage', { chat_id: chatId, message_id: q.message?.message_id });
+  } else if (data === 'my') {
+    await showMyPurchases(env, chatId, msg, q.from.id);
+  } else if (data === 'help') {
+    await showHelp(env, chatId, msg);
+  } else if (data === 'terms') {
+    await showTerms(env, chatId, msg);
   } else if ((m = /^buy:(\d+)$/.exec(data))) {
     notice = await sendInvoice(env, chatId, q.from.id, Number(m[1]));
   } else if ((m = /^dl:(\d+)$/.exec(data))) {
@@ -222,88 +334,147 @@ async function onCallback(q, env) {
   await tg(env, 'answerCallbackQuery', { callback_query_id: q.id, text: notice, show_alert: !!notice });
 }
 
-// ───────────────────────────── Каталог ─────────────────────────────
+// ───────────────────────────── Экраны ─────────────────────────────
 
-function showPlatforms(env, chatId, msgId) {
-  return show(env, chatId, msgId, '🛒 <b>Каталог плагинов</b>\n\nВыберите платформу:', {
-    inline_keyboard: [
-      [{ text: PLATFORMS.pe, callback_data: 'cat:pe:0' }],
-      [{ text: PLATFORMS.bedrock, callback_data: 'cat:bedrock:0' }],
-      [{ text: '📋 Все плагины', callback_data: 'cat:all:0' }],
-    ],
-  });
+async function showHome(env, chatId, msg, from) {
+  const { n } = await env.DB.prepare('SELECT COUNT(*) AS n FROM products WHERE active = 1').first();
+  const caption =
+    `⛏ <b>${esc(shopName(env))}</b>\n${LINE}\n` +
+    `Привет, <b>${esc(from?.first_name || 'игрок')}</b>! Здесь плагины для серверов ` +
+    '<b>Minecraft PE</b> и <b>Bedrock Edition</b>.\n\n' +
+    '⚡ Файл приходит сразу после оплаты\n' +
+    '⭐ Оплата Telegram Stars прямо в чате\n' +
+    '♻️ Обновления купленных плагинов — бесплатно\n\n' +
+    `🧩 В каталоге: <b>${n}</b> ${plural(n, 'плагин', 'плагина', 'плагинов')}\n\n` +
+    'Выберите раздел 👇';
+  return render(env, chatId, msg, image(env, 'banner'), caption, [
+    [btn('📱 Pocket Edition', 'cat:pe:0'), btn('🧱 Bedrock Edition', 'cat:bedrock:0')],
+    [btn('🧩 Все плагины', 'cat:all:0')],
+    [btn('📦 Мои покупки', 'my'), btn('🆘 Помощь', 'help')],
+  ]);
 }
 
-async function showCatalog(env, chatId, msgId, platform, page) {
+async function showCatalog(env, chatId, msg, userId, platform, page) {
   const where = platform === 'all' ? 'active = 1' : "active = 1 AND platform IN (?, 'both')";
   const binds = platform === 'all' ? [] : [platform];
   const { n: total } = await env.DB.prepare(`SELECT COUNT(*) AS n FROM products WHERE ${where}`).bind(...binds).first();
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   page = Math.min(Math.max(0, page), pages - 1);
   const { results } = await env.DB.prepare(
-    `SELECT id, title, price FROM products WHERE ${where} ORDER BY id DESC LIMIT ? OFFSET ?`,
-  ).bind(...binds, PAGE_SIZE, page * PAGE_SIZE).all();
+    `SELECT p.id, p.title, p.price, p.created_at,
+            EXISTS (SELECT 1 FROM purchases pu WHERE pu.product_id = p.id AND pu.user_id = ? AND pu.refunded = 0) AS owned
+     FROM products p WHERE ${where} ORDER BY p.id DESC LIMIT ? OFFSET ?`,
+  ).bind(userId, ...binds, PAGE_SIZE, page * PAGE_SIZE).all();
 
-  const title = platform === 'all' ? '📋 Все плагины' : PLATFORMS[platform];
-  const kb = results.map((p) => [{ text: `${p.title} — ${p.price} ⭐`, callback_data: `p:${p.id}:${platform}:${page}` }]);
-  const nav = [];
-  if (page > 0) nav.push({ text: '◀️', callback_data: `cat:${platform}:${page - 1}` });
-  if (pages > 1) nav.push({ text: `${page + 1}/${pages}`, callback_data: `cat:${platform}:${page}` });
-  if (page < pages - 1) nav.push({ text: '▶️', callback_data: `cat:${platform}:${page + 1}` });
-  if (nav.length) kb.push(nav);
-  kb.push([{ text: '⬅️ Назад', callback_data: 'plat' }]);
+  const head = platform === 'all'
+    ? { title: '🧩 Все плагины', about: 'Плагины для всех платформ.', img: 'banner' }
+    : { title: platLabel(platform), about: PLATFORMS[platform].about, img: PLATFORMS[platform].img };
 
-  const text = total
-    ? `<b>${title}</b>\n\nВыберите плагин:`
-    : `<b>${title}</b>\n\nЗдесь пока нет плагинов — загляните позже.`;
-  return show(env, chatId, msgId, text, { inline_keyboard: kb });
-}
-
-function productText(p) {
-  const desc = p.description.length > 3300 ? p.description.slice(0, 3300) + '…' : p.description;
-  return (
-    `<b>${esc(p.title)}</b>\n\n` +
-    `Платформа: ${PLATFORMS[p.platform]}\n` +
-    (p.version ? `Версия: ${esc(p.version)}\n` : '') +
-    `Цена: <b>${p.price} ⭐</b>\n\n` +
-    esc(desc)
-  );
-}
-
-async function showProduct(env, chatId, msgId, userId, id, platform, page) {
-  const p = await getProduct(env, id);
-  if (!p || (!p.active && !(await owns(env, userId, id)))) {
-    return show(env, chatId, msgId, 'Этот плагин больше не продаётся.', {
-      inline_keyboard: [[{ text: '⬅️ В каталог', callback_data: 'plat' }]],
-    });
+  let caption = `<b>${head.title}</b>\n${LINE}\n${head.about}\n\n`;
+  if (total) {
+    caption += `🧩 Плагинов: <b>${total}</b>` + (pages > 1 ? `  ·  стр. ${page + 1}/${pages}` : '') + '\n\n';
+    caption += '✅ — уже куплено, 🆕 — новинка\nВыберите плагин 👇';
+  } else {
+    caption += 'Здесь пока пусто — скоро появятся новые плагины 👀';
   }
-  const bought = await owns(env, userId, id);
-  const kb = [
-    [bought
-      ? { text: '📥 Скачать (уже куплено)', callback_data: `dl:${id}` }
-      : { text: `💳 Купить за ${p.price} ⭐`, callback_data: `buy:${id}` }],
-    [{ text: '⬅️ Назад', callback_data: `cat:${platform}:${page}` }],
-  ];
-  return show(env, chatId, msgId, productText(p), { inline_keyboard: kb });
+
+  const kb = results.map((p) => [btn(
+    `${p.owned ? '✅ ' : isNew(p) ? '🆕 ' : ''}${p.title} · ${p.price} ⭐`,
+    `p:${p.id}:${platform}:${page}`,
+  )]);
+  const nav = [];
+  if (page > 0) nav.push(btn('◀️', `cat:${platform}:${page - 1}`));
+  if (pages > 1) nav.push(btn(`${page + 1} / ${pages}`, `cat:${platform}:${page}`));
+  if (page < pages - 1) nav.push(btn('▶️', `cat:${platform}:${page + 1}`));
+  if (nav.length) kb.push(nav);
+  kb.push([btn('🏠 Меню', 'home')]);
+  return render(env, chatId, msg, image(env, head.img), caption, kb);
 }
 
-async function showMyPurchases(env, chatId, userId) {
+function productCaption(p, { sold = 0, bought = false } = {}) {
+  let head =
+    `🧩 <b>${esc(p.title)}</b>${isNew(p) ? '  🆕' : ''}\n${LINE}\n` +
+    `${platLabel(p.platform)}\n` +
+    (p.version ? `🏷 Версия: <b>${esc(p.version)}</b>\n` : '') +
+    `⭐ Цена: <b>${p.price} Stars</b>\n` +
+    (sold ? `🔥 Купили: <b>${sold}</b> ${plural(sold, 'раз', 'раза', 'раз')}\n` : '') +
+    (bought ? '\n✅ <b>Плагин уже у вас</b> — скачайте актуальную версию кнопкой ниже.\n' : '');
+  const budget = CAPTION_LIMIT - visibleLength(head) - 4;
+  let desc = p.description;
+  const truncated = desc.length > budget;
+  if (truncated) desc = desc.slice(0, Math.max(0, budget - 1)).trimEnd() + '…';
+  if (desc) head += `\n<blockquote expandable>${esc(desc)}</blockquote>`;
+  return { caption: head, truncated };
+}
+
+async function showProduct(env, chatId, msg, userId, id, platform, page) {
+  const p = await getProduct(env, id);
+  const bought = p ? await owns(env, userId, id) : false;
+  if (!p || (!p.active && !bought)) {
+    return render(env, chatId, msg, image(env, 'banner'), '😕 Этот плагин больше не продаётся.', [[btn('🏠 Меню', 'home')]]);
+  }
+  const sold = await soldCount(env, id);
+  const { caption, truncated } = productCaption(p, { sold, bought });
+  const kb = [[bought ? btn('📥 Скачать файл', `dl:${id}`) : btn(`💳 Купить за ${p.price} ⭐`, `buy:${id}`)]];
+  if (truncated) kb.push([btn('📖 Полное описание', `desc:${id}`)]);
+  kb.push([btn('⬅️ Назад', `cat:${platform}:${page}`), btn('🏠 Меню', 'home')]);
+  return render(env, chatId, msg, productImage(env, p), caption, kb);
+}
+
+async function showFullDescription(env, chatId, id) {
+  const p = await getProduct(env, id);
+  if (!p) return;
+  return send(env, chatId, `📖 <b>${esc(p.title)}</b>\n${LINE}\n${esc(p.description)}`, {
+    reply_markup: { inline_keyboard: [[btn('✖️ Закрыть', 'close')]] },
+  });
+}
+
+async function showMyPurchases(env, chatId, msg, userId) {
   const { results } = await env.DB.prepare(
     `SELECT p.id, p.title, p.version FROM purchases pu JOIN products p ON p.id = pu.product_id
      WHERE pu.user_id = ? AND pu.refunded = 0 GROUP BY p.id ORDER BY MAX(pu.id) DESC LIMIT 90`,
   ).bind(userId).all();
-  if (!results.length) {
-    return send(env, chatId, 'У вас пока нет покупок. Загляните в каталог 🛒', {
-      reply_markup: { inline_keyboard: [[{ text: '🛒 Каталог', callback_data: 'plat' }]] },
-    });
+  let caption = `📦 <b>Мои покупки</b>\n${LINE}\n`;
+  const kb = [];
+  if (results.length) {
+    caption += `Ваших плагинов: <b>${results.length}</b>\n\n` +
+      'Нажмите на плагин, чтобы скачать его <b>актуальную версию</b> — обновления бесплатны ♻️';
+    for (const p of results) kb.push([btn(`📥 ${p.title}${p.version ? ` · v${p.version}` : ''}`, `dl:${p.id}`)]);
+  } else {
+    caption += 'Здесь пока пусто.\n\nЗагляните в каталог — там есть что поставить на сервер 👀';
+    kb.push([btn('🛒 Открыть каталог', 'cat:all:0')]);
   }
-  return send(env, chatId, '📦 <b>Ваши плагины</b>\n\nНажмите, чтобы скачать актуальную версию:', {
-    reply_markup: {
-      inline_keyboard: results.map((p) => [
-        { text: `📥 ${p.title}${p.version ? ` (${p.version})` : ''}`, callback_data: `dl:${p.id}` },
-      ]),
-    },
-  });
+  kb.push([btn('🏠 Меню', 'home')]);
+  return render(env, chatId, msg, image(env, 'banner'), caption, kb);
+}
+
+async function showHelp(env, chatId, msg) {
+  const caption =
+    `🆘 <b>Помощь</b>\n${LINE}\n` +
+    '<b>Как купить плагин?</b>\n' +
+    '1. Откройте каталог и выберите плагин\n' +
+    '2. Нажмите «Купить» и оплатите звёздами ⭐\n' +
+    '3. Файл сразу придёт в этот чат\n\n' +
+    '<b>Где взять звёзды?</b>\nВ Telegram: Настройки → Мои звёзды → Купить.\n\n' +
+    '<b>Потеряли файл?</b>\nОн всегда есть в разделе «📦 Мои покупки».\n\n' +
+    `<b>Что-то не работает?</b>\nНапишите ${esc(support(env))} — поможем с установкой или вернём звёзды.`;
+  const kb = [];
+  const contact = support(env);
+  if (/^@\w{4,}$/.test(contact)) kb.push([{ text: '✍️ Написать в поддержку', url: `https://t.me/${contact.slice(1)}` }]);
+  kb.push([btn('📄 Условия продажи', 'terms')]);
+  kb.push([btn('🏠 Меню', 'home')]);
+  return render(env, chatId, msg, image(env, 'banner'), caption, kb);
+}
+
+async function showTerms(env, chatId, msg) {
+  const caption =
+    `📄 <b>Условия продажи</b>\n${LINE}\n` +
+    '• Товар — цифровой файл плагина, он выдаётся сразу после оплаты.\n' +
+    '• Перед покупкой проверьте платформу и версию в карточке плагина.\n' +
+    '• Обновления купленных плагинов бесплатны — их можно скачать в «Мои покупки».\n' +
+    `• Если плагин не работает и проблему не удаётся решить, возможен возврат звёзд по обращению в поддержку (${esc(support(env))}).\n` +
+    '• Перепродажа и публикация файлов плагинов запрещены.';
+  return render(env, chatId, msg, image(env, 'banner'), caption, [[btn('⬅️ Назад', 'help'), btn('🏠 Меню', 'home')]]);
 }
 
 // ───────────────────────────── Оплата (Telegram Stars) ─────────────────────────────
@@ -319,6 +490,9 @@ async function sendInvoice(env, chatId, userId, id) {
     payload: `p:${p.id}`,
     currency: 'XTR', // Telegram Stars; provider_token для Stars не нужен
     prices: [{ label: p.title.slice(0, 32), amount: p.price }],
+    photo_url: imageUrl(env, PLATFORMS[p.platform].img),
+    photo_width: 1280,
+    photo_height: 640,
   });
   return r.ok ? undefined : 'Не удалось создать счёт, попробуйте позже.';
 }
@@ -345,21 +519,26 @@ async function onPaid(msg, env) {
   const res = await env.DB.prepare(
     `INSERT OR IGNORE INTO purchases (user_id, product_id, amount, charge_id, created_at) VALUES (?, ?, ?, ?, ?)`,
   ).bind(from.id, productId || 0, sp.total_amount, sp.telegram_payment_charge_id, now()).run();
-  const isNew = res.meta.changes > 0;
+  const isNewPurchase = res.meta.changes > 0;
 
   const p = productId ? await getProduct(env, productId) : null;
-  if (isNew) {
-    const who = from.username ? `@${esc(from.username)}` : esc(from.first_name || '');
-    for (const adminId of (env.ADMIN_IDS || '').split(',').map((s) => s.trim()).filter(Boolean)) {
+  if (isNewPurchase) {
+    const who = from.username ? `@${esc(from.username)}` : esc(from.first_name || 'покупатель');
+    for (const adminId of adminIds(env)) {
       await send(env, adminId,
-        `💰 <b>Продажа:</b> ${esc(p?.title || `#${productId}`)} — ${sp.total_amount} ⭐\n` +
-        `Покупатель: ${who} (<code>${from.id}</code>)\nID платежа: <code>${esc(sp.telegram_payment_charge_id)}</code>`);
+        `💰 <b>Новая продажа!</b>\n${LINE}\n` +
+        `🧩 ${esc(p?.title || `#${productId}`)}\n` +
+        `⭐ ${sp.total_amount} Stars\n` +
+        `👤 ${who} (<code>${from.id}</code>)\n` +
+        `🧾 <code>${esc(sp.telegram_payment_charge_id)}</code>`);
     }
   }
   if (!p) {
     return send(env, msg.chat.id, `Оплата получена, но плагин не найден. Напишите ${esc(support(env))} — мы всё решим.`);
   }
-  await send(env, msg.chat.id, '✅ Оплата прошла, спасибо за покупку! Отправляю файл…', { reply_markup: MAIN_KEYBOARD });
+  await send(env, msg.chat.id,
+    `🎉 <b>Спасибо за покупку!</b>\n\nПлагин «${esc(p.title)}» — ниже 👇\n` +
+    'Он навсегда сохранён в разделе «📦 Мои покупки», там же будут обновления.');
   const sent = await sendFile(env, msg.chat.id, p);
   if (!sent.ok) throw new Error(`file delivery failed for product ${p.id}`); // Telegram повторит апдейт
 }
@@ -368,9 +547,12 @@ function sendFile(env, chatId, p) {
   return tg(env, 'sendDocument', {
     chat_id: chatId,
     document: p.file_id,
-    caption: `📦 <b>${esc(p.title)}</b>${p.version ? ` v${esc(p.version)}` : ''}\n` +
-      'Скачать заново можно в «📦 Мои покупки».',
+    caption:
+      `🧩 <b>${esc(p.title)}</b>${p.version ? ` · v${esc(p.version)}` : ''}\n${LINE}\n` +
+      `${platLabel(p.platform)}\n\n` +
+      `📥 <b>Установка:</b> ${PLATFORMS[p.platform].install}`,
     parse_mode: 'HTML',
+    reply_markup: { inline_keyboard: [[btn('📦 Мои покупки', 'my'), btn('🏠 Меню', 'home')]] },
   });
 }
 
@@ -385,26 +567,31 @@ async function deliver(env, chatId, userId, id) {
 // ───────────────────────────── Админ-панель ─────────────────────────────
 
 const ADMIN_HELP =
-  '🛠 <b>Админ-панель</b>\n\n' +
+  `🛠 <b>Админ-панель</b>\n${LINE}\n` +
+  '<b>Плагины</b>\n' +
   '/add — добавить плагин (пошагово)\n' +
-  '/cancel — отменить текущее действие\n' +
-  '/products — все плагины (с ID и продажами)\n' +
+  '/products — все плагины с ID и продажами\n' +
   '/set ID поле значение — изменить плагин\n' +
   '   поля: <code>title</code>, <code>desc</code>, <code>version</code>, <code>price</code>, <code>platform</code> (pe | bedrock | both)\n' +
   '   пример: <code>/set 3 price 150</code>\n' +
-  '/update ID — заменить файл плагина (покупатели скачают новую версию)\n' +
-  '/hide ID и /show ID — скрыть / вернуть в каталог\n' +
+  '/photo ID — сменить картинку карточки\n' +
+  '/update ID — загрузить новую версию файла\n' +
+  '/hide ID · /show ID — скрыть / вернуть в каталог\n\n' +
+  '<b>Продажи</b>\n' +
   '/stats — статистика\n' +
   '/sales — последние продажи\n' +
-  '/refund ID_платежа — вернуть Stars покупателю';
+  '/refund ID_платежа — вернуть звёзды покупателю\n\n' +
+  '/cancel — отменить текущее действие';
 
 const PLATFORM_KB = {
   inline_keyboard: [
-    [{ text: PLATFORMS.pe, callback_data: 'ap:pe' }],
-    [{ text: PLATFORMS.bedrock, callback_data: 'ap:bedrock' }],
-    [{ text: PLATFORMS.both, callback_data: 'ap:both' }],
+    [btn(platLabel('pe'), 'ap:pe')],
+    [btn(platLabel('bedrock'), 'ap:bedrock')],
+    [btn(platLabel('both'), 'ap:both')],
   ],
 };
+
+const done = (p) => p.then(() => true);
 
 // Возвращает true, если сообщение обработано как админское.
 async function onAdminMessage(msg, text, env) {
@@ -414,86 +601,104 @@ async function onAdminMessage(msg, text, env) {
 
   if (text.startsWith('/')) {
     const cmd = text.split(/\s+/)[0].toLowerCase().replace(/@.*$/, '');
-    if (cmd === '/admin') return send(env, chatId, ADMIN_HELP).then(() => true);
+    if (cmd === '/admin') return done(send(env, chatId, ADMIN_HELP));
     if (cmd === '/cancel') {
       await clearState(env, uid);
-      return send(env, chatId, 'Действие отменено.').then(() => true);
+      return done(send(env, chatId, '✖️ Действие отменено.'));
     }
     if (cmd === '/add') {
       await setState(env, uid, 'file');
-      return send(env, chatId,
-        '➕ <b>Новый плагин</b>\n\nШаг 1/6. Пришлите файл плагина документом ' +
-        '(.phar, .zip, .mcpack, .mcaddon…).\n/cancel — отмена.').then(() => true);
+      return done(send(env, chatId,
+        `➕ <b>Новый плагин</b>\n${LINE}\nШаг 1/7. Пришлите файл плагина документом ` +
+        '(.phar, .zip, .mcpack, .mcaddon…).\n\n/cancel — отмена'));
     }
-    if (cmd === '/products') return adminProducts(env, chatId).then(() => true);
-    if (cmd === '/stats') return adminStats(env, chatId).then(() => true);
-    if (cmd === '/sales') return adminSales(env, chatId).then(() => true);
+    if (cmd === '/products') return done(adminProducts(env, chatId));
+    if (cmd === '/stats') return done(adminStats(env, chatId));
+    if (cmd === '/sales') return done(adminSales(env, chatId));
     if ((m = /^\/(hide|show)\s+(\d+)$/i.exec(text))) {
-      const r = await env.DB.prepare('UPDATE products SET active = ? WHERE id = ?')
-        .bind(m[1].toLowerCase() === 'show' ? 1 : 0, Number(m[2])).run();
-      return send(env, chatId, r.meta.changes ? `Готово: плагин #${m[2]} ${m[1].toLowerCase() === 'show' ? 'показан в каталоге' : 'скрыт'}.` : 'Плагин не найден.').then(() => true);
+      const show = m[1].toLowerCase() === 'show';
+      const r = await env.DB.prepare('UPDATE products SET active = ? WHERE id = ?').bind(show ? 1 : 0, Number(m[2])).run();
+      return done(send(env, chatId, r.meta.changes
+        ? `✅ Плагин #${m[2]} ${show ? 'снова в каталоге' : 'скрыт из каталога'}.`
+        : 'Плагин не найден.'));
     }
-    if ((m = /^\/update\s+(\d+)$/i.exec(text))) {
-      const p = await getProduct(env, Number(m[1]));
-      if (!p) return send(env, chatId, 'Плагин не найден.').then(() => true);
-      await setState(env, uid, 'update', { id: p.id });
-      return send(env, chatId, `Пришлите новый файл для «${esc(p.title)}». Не забудьте потом обновить версию: <code>/set ${p.id} version 1.1</code>`).then(() => true);
+    if ((m = /^\/(update|photo)\s+(\d+)$/i.exec(text))) {
+      const p = await getProduct(env, Number(m[2]));
+      if (!p) return done(send(env, chatId, 'Плагин не найден.'));
+      const kind = m[1].toLowerCase();
+      await setState(env, uid, kind, { id: p.id });
+      return done(send(env, chatId, kind === 'update'
+        ? `Пришлите новый файл для «${esc(p.title)}».\nПотом обновите версию: <code>/set ${p.id} version 1.1</code>`
+        : `Пришлите картинку для «${esc(p.title)}» (лучше 1280×640) или «-», чтобы вернуть обложку раздела.`));
     }
     if ((m = /^\/set\s+(\d+)\s+(\w+)\s+([\s\S]+)$/i.exec(text))) {
-      return adminSet(env, chatId, Number(m[1]), m[2].toLowerCase(), m[3].trim()).then(() => true);
+      return done(adminSet(env, chatId, Number(m[1]), m[2].toLowerCase(), m[3].trim()));
     }
-    if (/^\/set\b/i.test(text)) return send(env, chatId, 'Формат: <code>/set ID поле значение</code>. Подробнее: /admin').then(() => true);
-    if ((m = /^\/refund\s+(\S+)$/i.exec(text))) return adminRefund(env, chatId, m[1]).then(() => true);
+    if (/^\/set\b/i.test(text)) return done(send(env, chatId, 'Формат: <code>/set ID поле значение</code>. Подробнее: /admin'));
+    if ((m = /^\/refund\s+(\S+)$/i.exec(text))) return done(adminRefund(env, chatId, m[1]));
     return false; // обычные команды (/start, /catalog…) работают и для админа
   }
 
-  if ([BTN_CATALOG, BTN_MY, BTN_SUPPORT].includes(text)) return false; // кнопки меню не считаем ответом мастеру
+  if (LEGACY_BUTTONS[text]) return false; // кнопки меню не считаем ответом мастеру
   const state = await getState(env, uid);
   if (!state) return false;
   const d = state.data;
+  const photoId = msg.photo?.length ? msg.photo[msg.photo.length - 1].file_id : null;
 
   switch (state.step) {
     case 'file':
     case 'update': {
-      if (!msg.document) return send(env, chatId, 'Нужен файл, отправленный как документ. /cancel — отмена.').then(() => true);
+      if (!msg.document) return done(send(env, chatId, 'Нужен файл, отправленный как документ. /cancel — отмена.'));
       if (state.step === 'update') {
         await env.DB.prepare('UPDATE products SET file_id = ?, file_name = ? WHERE id = ?')
           .bind(msg.document.file_id, msg.document.file_name || '', d.id).run();
         await clearState(env, uid);
-        return send(env, chatId, `✅ Файл плагина #${d.id} обновлён. Покупатели получат новую версию в «Мои покупки».`).then(() => true);
+        return done(send(env, chatId, `✅ Файл плагина #${d.id} обновлён. Покупатели получат новую версию в «Мои покупки».`));
       }
       await setState(env, uid, 'title', { file_id: msg.document.file_id, file_name: msg.document.file_name || '' });
-      return send(env, chatId, 'Шаг 2/6. Название плагина (до 64 символов):').then(() => true);
+      return done(send(env, chatId, 'Шаг 2/7. Название плагина (до 64 символов):'));
+    }
+    case 'photo': {
+      if (text !== '-' && !photoId) return done(send(env, chatId, 'Пришлите картинку (как фото) или «-». /cancel — отмена.'));
+      await env.DB.prepare('UPDATE products SET photo_id = ? WHERE id = ?').bind(photoId, d.id).run();
+      await clearState(env, uid);
+      await send(env, chatId, photoId ? '✅ Картинка обновлена. Так выглядит карточка:' : '✅ Вернул обложку раздела. Так выглядит карточка:');
+      return done(showProduct(env, chatId, null, uid, d.id, 'all', 0));
     }
     case 'title':
-      if (!text || text.length > 64) return send(env, chatId, 'Название должно быть от 1 до 64 символов.').then(() => true);
+      if (!text || text.length > 64) return done(send(env, chatId, 'Название должно быть от 1 до 64 символов.'));
       await setState(env, uid, 'desc', { ...d, title: text });
-      return send(env, chatId, 'Шаг 3/6. Описание: что делает плагин, команды, для какой версии ядра/игры:').then(() => true);
+      return done(send(env, chatId, 'Шаг 3/7. Описание: что делает плагин, команды, для какой версии ядра или игры:'));
     case 'desc':
-      if (!text || text.length > 3000) return send(env, chatId, 'Описание должно быть от 1 до 3000 символов.').then(() => true);
+      if (!text || text.length > 3000) return done(send(env, chatId, 'Описание должно быть от 1 до 3000 символов.'));
       await setState(env, uid, 'platform', { ...d, description: text });
-      return send(env, chatId, 'Шаг 4/6. Платформа:', { reply_markup: PLATFORM_KB }).then(() => true);
+      return done(send(env, chatId, 'Шаг 4/7. Платформа:', { reply_markup: PLATFORM_KB }));
     case 'platform':
-      return send(env, chatId, 'Выберите платформу кнопкой выше 👆', { reply_markup: PLATFORM_KB }).then(() => true);
+      return done(send(env, chatId, 'Выберите платформу кнопкой выше 👆', { reply_markup: PLATFORM_KB }));
     case 'version':
-      if (text.length > 32) return send(env, chatId, 'Версия — до 32 символов.').then(() => true);
+      if (text.length > 32) return done(send(env, chatId, 'Версия — до 32 символов.'));
       await setState(env, uid, 'price', { ...d, version: text === '-' ? '' : text });
-      return send(env, chatId, 'Шаг 6/6. Цена в Telegram Stars ⭐ (целое число, например 100):').then(() => true);
+      return done(send(env, chatId, 'Шаг 6/7. Цена в Telegram Stars ⭐ (целое число, например 100):'));
     case 'price': {
       const price = Number(text);
       if (!Number.isInteger(price) || price < 1 || price > MAX_PRICE) {
-        return send(env, chatId, `Цена — целое число от 1 до ${MAX_PRICE}.`).then(() => true);
+        return done(send(env, chatId, `Цена — целое число от 1 до ${MAX_PRICE}.`));
       }
+      await setState(env, uid, 'cover', { ...d, price });
+      return done(send(env, chatId,
+        'Шаг 7/7. Пришлите картинку для карточки (лучше 1280×640) или «-», чтобы использовать обложку раздела:'));
+    }
+    case 'cover': {
+      if (text !== '-' && !photoId) return done(send(env, chatId, 'Пришлите картинку (как фото) или «-».'));
       const r = await env.DB.prepare(
-        `INSERT INTO products (title, description, platform, version, price, file_id, file_name, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(d.title, d.description, d.platform, d.version, price, d.file_id, d.file_name, now()).run();
+        `INSERT INTO products (title, description, platform, version, price, file_id, file_name, photo_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(d.title, d.description, d.platform, d.version, d.price, d.file_id, d.file_name, photoId, now()).run();
       await clearState(env, uid);
       const id = r.meta.last_row_id;
-      const link = env.BOT_USERNAME ? `\nСсылка на товар: https://t.me/${env.BOT_USERNAME}?start=p_${id}` : '';
-      await send(env, chatId, `✅ Плагин добавлен в каталог, ID <b>${id}</b>.${link}`);
-      const p = await getProduct(env, id);
-      return send(env, chatId, productText(p)).then(() => true);
+      const link = env.BOT_USERNAME ? `\n🔗 Ссылка на товар: https://t.me/${env.BOT_USERNAME}?start=p_${id}` : '';
+      await send(env, chatId, `✅ <b>Плагин добавлен</b>, ID <b>${id}</b>.${link}\n\nТак его видят покупатели:`);
+      return done(showProduct(env, chatId, null, uid, id, 'all', 0));
     }
   }
   return false;
@@ -503,7 +708,7 @@ async function adminPickPlatform(env, chatId, uid, platform) {
   const state = await getState(env, uid);
   if (state?.step !== 'platform') return;
   await setState(env, uid, 'version', { ...state.data, platform });
-  await send(env, chatId, `Платформа: ${PLATFORMS[platform]}\n\nШаг 5/6. Версия плагина (например 1.0.2) или «-», чтобы пропустить:`);
+  await send(env, chatId, `Платформа: ${platLabel(platform)}\n\nШаг 5/7. Версия плагина (например 1.0.2) или «-», чтобы пропустить:`);
 }
 
 async function adminSet(env, chatId, id, field, value) {
@@ -531,28 +736,34 @@ async function adminProducts(env, chatId) {
      FROM products p ORDER BY p.id`,
   ).all();
   if (!results.length) return send(env, chatId, 'Плагинов пока нет. Добавьте первый: /add');
-  return sendLong(env, chatId, ['📋 <b>Плагины</b>', ...results.map((p) =>
-    `<b>#${p.id}</b> ${p.active ? '' : '🙈 '}${esc(p.title)}${p.version ? ` v${esc(p.version)}` : ''} — ${p.price} ⭐ — ${p.platform} — продаж: ${p.sold}`)]);
+  return sendLong(env, chatId, [`📋 <b>Плагины</b>\n${LINE}`, ...results.map((p) =>
+    `<b>#${p.id}</b> ${p.active ? '' : '🙈 '}${esc(p.title)}${p.version ? ` v${esc(p.version)}` : ''}\n` +
+    `    ${PLATFORMS[p.platform].icon} · ${p.price} ⭐ · продаж: ${p.sold}`)]);
 }
 
 async function adminStats(env, chatId) {
   const dayAgo = now() - 86400;
-  const [users, sales, day, top] = await Promise.all([
+  const weekAgo = now() - 7 * 86400;
+  const sum = (since) => env.DB.prepare(
+    'SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS s FROM purchases WHERE refunded = 0 AND created_at >= ?',
+  ).bind(since).first();
+  const [users, total, day, week, top] = await Promise.all([
     env.DB.prepare('SELECT COUNT(*) AS n FROM users').first(),
-    env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS s FROM purchases WHERE refunded = 0').first(),
-    env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS s FROM purchases WHERE refunded = 0 AND created_at >= ?').bind(dayAgo).first(),
+    sum(0), sum(dayAgo), sum(weekAgo),
     env.DB.prepare(
       `SELECT p.title, COUNT(*) AS n, SUM(pu.amount) AS s FROM purchases pu JOIN products p ON p.id = pu.product_id
        WHERE pu.refunded = 0 GROUP BY p.id ORDER BY s DESC LIMIT 5`,
     ).all(),
   ]);
-  const topLines = top.results.map((t, i) => `${i + 1}. ${esc(t.title)} — ${t.n} шт., ${t.s} ⭐`).join('\n');
+  const medals = ['🥇', '🥈', '🥉', '4.', '5.'];
+  const topLines = top.results.map((t, i) => `${medals[i]} ${esc(t.title)} — ${t.n} шт. · ${t.s} ⭐`).join('\n');
   return send(env, chatId,
-    '📊 <b>Статистика</b>\n\n' +
-    `Пользователей: ${users.n}\n` +
-    `Продаж всего: ${sales.n} на ${sales.s} ⭐\n` +
-    `За 24 часа: ${day.n} на ${day.s} ⭐` +
-    (topLines ? `\n\n<b>Топ плагинов:</b>\n${topLines}` : ''));
+    `📊 <b>Статистика</b>\n${LINE}\n` +
+    `👥 Пользователей: <b>${users.n}</b>\n\n` +
+    `💰 За 24 часа: <b>${day.n}</b> · ${day.s} ⭐\n` +
+    `💰 За 7 дней: <b>${week.n}</b> · ${week.s} ⭐\n` +
+    `💰 Всего: <b>${total.n}</b> · ${total.s} ⭐` +
+    (topLines ? `\n\n🏆 <b>Топ плагинов</b>\n${topLines}` : ''));
 }
 
 async function adminSales(env, chatId) {
@@ -562,7 +773,7 @@ async function adminSales(env, chatId) {
      ORDER BY pu.id DESC LIMIT 20`,
   ).all();
   if (!results.length) return send(env, chatId, 'Продаж пока нет.');
-  return sendLong(env, chatId, ['🧾 <b>Последние продажи</b>', ...results.map((s) =>
+  return sendLong(env, chatId, [`🧾 <b>Последние продажи</b>\n${LINE}`, ...results.map((s) =>
     `${new Date(s.created_at * 1000).toISOString().slice(0, 16).replace('T', ' ')} — ${esc(s.title || '?')} — ${s.amount} ⭐ — ` +
     `${s.username ? '@' + esc(s.username) : s.user_id}${s.refunded ? ' (возврат)' : ''}\n<code>${esc(s.charge_id)}</code>`)]);
 }

@@ -2,6 +2,12 @@ name = "mc-plugin-shop-bot"
 main = "src/index.js"
 compatibility_date = "2026-11-01"
 
+# Картинки бота (аватар, баннеры) из public/ встраиваются в код воркера
+[[rules]]
+type = "Data"
+globs = ["**/*.jpg"]
+fallthrough = false
+
 [vars]
 # Telegram ID администраторов через запятую (узнать свой ID: @userinfobot)
 ADMIN_IDS = "123456789"
