@@ -1182,7 +1182,7 @@ async function startOrder(env, chatId, from) {
   const { n } = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM orders WHERE user_id = ? AND status IN (${OPEN_STATUSES.map(() => '?').join(',')})`,
   ).bind(from.id, ...OPEN_STATUSES).first();
-  if (n >= MAX_OPEN_ORDERS) {
+  if (n >= MAX_OPEN_ORDERS && !isAdmin(env, from.id)) {
     return send(env, chatId,
       `У вас уже ${n} активных заказа. Дождитесь их выполнения или напишите нам по одному из них в «📋 Мои заказы».`,
       { reply_markup: { inline_keyboard: [[btn('📋 Мои заказы', 'ord:my')]] } });
@@ -1212,7 +1212,9 @@ async function startServiceOrder(env, chatId, from, id) {
   const { n } = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM orders WHERE user_id = ? AND status IN (${OPEN_STATUSES.map(() => '?').join(',')})`,
   ).bind(from.id, ...OPEN_STATUSES).first();
-  if (n >= MAX_OPEN_ORDERS) return `У вас уже ${n} активных заказа — дождитесь их выполнения.`;
+  if (n >= MAX_OPEN_ORDERS && !isAdmin(env, from.id)) {
+    return `У вас уже ${n} активных заказа. Дождитесь их выполнения — статус в «🛠 Плагин на заказ» → «📋 Мои заказы».`;
+  }
   await send(env, chatId, `📝 <b>Заявка: ${esc(p.title)}</b>\n${LINE}\nМы изучим задачу и назовём цену и сроки. Оплата — только после согласования.`);
   await orderStep(env, chatId, from.id, 'ord_desc', { core: 'bot', version: '', title: p.title.slice(0, 64) });
   return undefined;
