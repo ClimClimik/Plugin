@@ -105,7 +105,7 @@ try {
   });
 
   await step('images are served as static assets', async () => {
-    for (const name of ['banner', 'pe', 'bedrock', 'avatar']) {
+    for (const name of ['banner', 'pe', 'bedrock', 'avatar', 'order']) {
       const r = await fetch(`http://127.0.0.1:${BOT_PORT}/${name}.jpg?v=1`);
       assert.equal(r.status, 200, name);
       assert.match(r.headers.get('content-type'), /image\/jpeg/);
@@ -308,6 +308,110 @@ try {
     await click(BUYER, 'dl:1');
     assert.ok(!call('sendDocument'));
     await text(ADMIN, '/refund CHARGE_1'); assert.match(texts(), /уже возвращён/);
+  });
+
+  await step('custom order: info screen and menu button', async () => {
+    await click(BUYER, 'home');
+    assert.ok(screen().data.includes('order'));
+    await click(BUYER, 'order');
+    assert.ok(isImg(screen().photo, 'order'));
+    assert.match(screen().caption, /Плагин на заказ/);
+    await text(BUYER, '/order');
+    assert.match(screen().caption, /Как это работает/);
+  });
+
+  await step('custom order: form wizard with validation', async () => {
+    await click(BUYER, 'ord:new');
+    assert.match(texts(), /Шаг 1\/6/);
+    assert.ok(JSON.stringify(call('sendMessage').params.reply_markup).includes('ord:core:pm5'));
+    await text(BUYER, 'просто текст'); assert.match(texts(), /кнопкой выше/);
+    await click(BUYER, 'ord:core:pm5', { photo: false }); assert.match(texts(), /Шаг 2\/6/);
+    assert.ok(call('editMessageText'));
+    await click(BUYER, 'ord:ver:skip', { photo: false }); assert.match(texts(), /Шаг 3\/6/);
+    await text(BUYER, 'Кейсы с донатом'); assert.match(texts(), /Шаг 4\/6/);
+    await text(BUYER, 'коротко'); assert.match(texts(), /подробнее/);
+    await update({ message: { message_id: 1, from: user(BUYER), chat: { id: BUYER, type: 'private' },
+      photo: [{ file_id: 's' }, { file_id: 'SCREENSHOT' }], caption: 'Кейсы открываются за монеты, внутри случайные предметы. Команда /case.' } });
+    assert.match(texts(), /Шаг 5\/6/);
+    await click(BUYER, 'ord:bud:b2', { photo: false }); assert.match(texts(), /Шаг 6\/6/);
+    await click(BUYER, 'ord:dl:d2', { photo: false });
+    const t = texts();
+    assert.match(t, /Проверьте заявку/);
+    assert.match(t, /PocketMine-MP 5/);
+    assert.match(t, /100–300/);
+    assert.match(t, /Вложение: есть/);
+  });
+
+  await step('custom order: submit notifies admin with attachment', async () => {
+    await click(BUYER, 'ord:send', { photo: false });
+    assert.match(texts(), /Заявка #1 отправлена/);
+    const adminMsg = calls.find((c) => c.method === 'sendMessage' && c.params.chat_id == ADMIN);
+    assert.match(adminMsg.params.text, /Новый заказ #1/);
+    assert.match(adminMsg.params.text, /@steve/);
+    assert.deepEqual(adminMsg.params.reply_markup.inline_keyboard[0].map((b) => b.callback_data), ['ord_a:1', 'ord_r:1']);
+    assert.equal(call('sendPhoto').params.photo, 'SCREENSHOT');
+    await text(BUYER, 'после заявки'); // анкета закрыта — обычное меню
+    assert.match(screen().caption, /Выберите раздел/);
+  });
+
+  await step('custom order: admin accepts, chats, invoices', async () => {
+    await click(ADMIN, 'ord_a:1', { photo: false });
+    assert.ok(calls.some((c) => c.params.chat_id == BUYER && /Заказ #1 принят/.test(c.params.text)));
+    assert.ok(call('editMessageReplyMarkup'));
+    await text(ADMIN, '/orders'); assert.match(texts(), /#1<\/b> Кейсы с донатом/);
+    await text(ADMIN, '/order 1'); assert.match(texts(), /Принят/); assert.equal(call('sendPhoto').params.photo, 'SCREENSHOT');
+    await text(ADMIN, '/reply 1 Сколько предметов в кейсе?');
+    assert.ok(calls.some((c) => c.params.chat_id == BUYER && /Сколько предметов/.test(c.params.text)));
+    await click(BUYER, 'ord:msg:1', { photo: false });
+    await text(BUYER, 'Штук 10');
+    assert.ok(calls.some((c) => c.params.chat_id == ADMIN && /Сообщение по заказу #1/.test(c.params.text) && /Штук 10/.test(c.params.text)));
+    await text(ADMIN, '/invoice 1 300');
+    const inv = call('sendInvoice').params;
+    assert.equal(inv.chat_id, BUYER);
+    assert.equal(inv.payload, 'o:1');
+    assert.deepEqual(inv.prices, [{ label: 'Заказ #1', amount: 300 }]);
+    await click(BUYER, 'ord:my');
+    assert.match(screen().caption, /Ожидает оплаты · 300 ⭐/);
+    assert.ok(screen().data.includes('ord:pay:1'));
+    await click(BUYER, 'ord:pay:1');
+    assert.equal(call('sendInvoice').params.payload, 'o:1');
+  });
+
+  const orderPre = (amount, from = BUYER) => update({ pre_checkout_query: { id: 'pcq2', from: user(from), currency: 'XTR', total_amount: amount, invoice_payload: 'o:1' } });
+  const orderPaidUpd = () => update({ message: { message_id: 9, from: user(BUYER), chat: { id: BUYER, type: 'private' },
+    successful_payment: { currency: 'XTR', total_amount: 300, invoice_payload: 'o:1', telegram_payment_charge_id: 'ORDER_CHARGE' } } });
+
+  await step('custom order: payment, delivery, refund', async () => {
+    await orderPre(200); assert.equal(call('answerPreCheckoutQuery').params.ok, false);
+    await orderPre(300, 3003); assert.equal(call('answerPreCheckoutQuery').params.ok, false);
+    await orderPre(300); assert.equal(call('answerPreCheckoutQuery').params.ok, true);
+    await orderPaidUpd();
+    assert.ok(calls.some((c) => c.params.chat_id == ADMIN && /Оплачен заказ #1/.test(c.params.text)));
+    assert.ok(calls.some((c) => c.params.chat_id == BUYER && /Оплата получена/.test(c.params.text)));
+    await orderPaidUpd();
+    assert.equal(calls.filter((c) => c.method === 'sendMessage').length, 0); // повтор не дублирует
+    await text(ADMIN, '/deliver 1');
+    await update({ message: { message_id: 1, from: user(ADMIN), chat: { id: ADMIN, type: 'private' }, document: { file_id: 'ORDER_FILE', file_name: 'Cases.phar' } } });
+    const d = call('sendDocument').params;
+    assert.equal(d.chat_id, BUYER);
+    assert.equal(d.document, 'ORDER_FILE');
+    assert.match(d.caption, /Ваш плагин готов/);
+    await click(BUYER, 'ord:my');
+    assert.match(screen().caption, /Готов/);
+    await text(ADMIN, '/refund ORDER_CHARGE');
+    assert.deepEqual(call('refundStarPayment').params, { user_id: BUYER, telegram_payment_charge_id: 'ORDER_CHARGE' });
+  });
+
+  await step('custom order: cancel and /start clear the form', async () => {
+    await click(BUYER, 'ord:new');
+    await click(BUYER, 'ord:cancel', { photo: false });
+    assert.match(texts(), /Заявка отменена/);
+    await text(BUYER, 'текст после отмены');
+    assert.match(screen().caption, /Выберите раздел/);
+    await click(BUYER, 'ord:new');
+    await text(BUYER, '/start');
+    await text(BUYER, 'опять текст');
+    assert.match(screen().caption, /Выберите раздел/);
   });
 
   await step('/setup registers webhook and bot profile', async () => {

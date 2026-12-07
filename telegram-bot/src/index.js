@@ -10,7 +10,9 @@ import peJpg from '../public/pe.jpg';
 import bedrockJpg from '../public/bedrock.jpg';
 import avatarJpg from '../public/avatar.jpg';
 
-const IMAGES = { banner: bannerJpg, pe: peJpg, bedrock: bedrockJpg, avatar: avatarJpg };
+import orderJpg from '../public/order.jpg';
+
+const IMAGES = { banner: bannerJpg, pe: peJpg, bedrock: bedrockJpg, avatar: avatarJpg, order: orderJpg };
 const ASSET_VERSION = 1; // увеличьте после замены картинок в public/, чтобы Telegram их перекачал
 const PAGE_SIZE = 8;
 const MAX_PRICE = 100000;
@@ -44,6 +46,7 @@ const USER_COMMANDS = [
   { command: 'start', description: '🏠 Главное меню' },
   { command: 'catalog', description: '🛒 Каталог плагинов' },
   { command: 'my', description: '📦 Мои покупки' },
+  { command: 'order', description: '🛠 Плагин на заказ' },
   { command: 'paysupport', description: '🆘 Помощь и поддержка' },
   { command: 'terms', description: '📄 Условия продажи' },
 ];
@@ -51,6 +54,7 @@ const ADMIN_COMMANDS = [
   { command: 'admin', description: '🛠 Админ-панель' },
   { command: 'add', description: '➕ Добавить плагин' },
   { command: 'products', description: '📋 Все плагины' },
+  { command: 'orders', description: '📝 Заказы плагинов' },
   { command: 'stats', description: '📊 Статистика' },
   { command: 'sales', description: '🧾 Последние продажи' },
   { command: 'cancel', description: '✖️ Отменить действие' },
@@ -61,7 +65,8 @@ const BOT_DESCRIPTION =
   '🧩 Плагины для PocketMine-MP и аддоны Bedrock\n' +
   '⚡ Файл приходит сразу после оплаты\n' +
   '⭐ Оплата Telegram Stars прямо в чате\n' +
-  '♻️ Обновления купленных плагинов — бесплатно\n\n' +
+  '♻️ Обновления купленных плагинов — бесплатно\n' +
+  '🛠 Плагины на заказ под ваш сервер\n\n' +
   'Нажмите «Запустить», чтобы открыть каталог 👇';
 const BOT_SHORT_DESCRIPTION = '⛏ Плагины для Minecraft PE и Bedrock. Оплата Stars ⭐, файл сразу после покупки.';
 
@@ -276,6 +281,7 @@ async function onMessage(msg, env) {
   const text = (msg.text || '').trim();
 
   if (isAdmin(env, from.id) && (await onAdminMessage(msg, text, env))) return;
+  if (!text.startsWith('/') && (await onOrderMessage(msg, env))) return;
 
   const [rawCmd, arg] = text.split(/\s+/);
   const cmd = (rawCmd || '').toLowerCase().replace(/@.*$/, '');
@@ -283,6 +289,8 @@ async function onMessage(msg, env) {
   const legacy = LEGACY_BUTTONS[text];
 
   if (cmd === '/start') {
+    const st = await getState(env, from.id);
+    if (st?.step.startsWith('ord_')) await clearState(env, from.id);
     await removeLegacyKeyboard(env, chatId);
     const deep = /^p_(\d+)$/.exec(arg || '');
     if (deep) return showProduct(env, chatId, null, from.id, Number(deep[1]), 'all', 0);
@@ -292,6 +300,7 @@ async function onMessage(msg, env) {
   if (cmd === '/my' || legacy === 'my') return showMyPurchases(env, chatId, null, from.id);
   if (cmd === '/paysupport' || cmd === '/support' || cmd === '/help' || legacy === 'help') return showHelp(env, chatId, null);
   if (cmd === '/terms') return showTerms(env, chatId, null);
+  if (cmd === '/order') return showOrderInfo(env, chatId, null);
   return showHome(env, chatId, null, from);
 }
 
@@ -330,6 +339,8 @@ async function onCallback(q, env) {
     notice = await deliver(env, chatId, q.from.id, Number(m[1]));
   } else if ((m = /^ap:(pe|bedrock|both)$/.exec(data)) && isAdmin(env, q.from.id)) {
     await adminPickPlatform(env, chatId, q.from.id, m[1]);
+  } else if (data === 'order' || data.startsWith('ord')) {
+    notice = await onOrderCallback(q, env, data, chatId, msg);
   }
   await tg(env, 'answerCallbackQuery', { callback_query_id: q.id, text: notice, show_alert: !!notice });
 }
@@ -350,6 +361,7 @@ async function showHome(env, chatId, msg, from) {
   return render(env, chatId, msg, image(env, 'banner'), caption, [
     [btn('📱 Pocket Edition', 'cat:pe:0'), btn('🧱 Bedrock Edition', 'cat:bedrock:0')],
     [btn('🧩 Все плагины', 'cat:all:0')],
+    [btn('🛠 Плагин на заказ', 'order')],
     [btn('📦 Мои покупки', 'my'), btn('🆘 Помощь', 'help')],
   ]);
 }
@@ -500,6 +512,8 @@ async function sendInvoice(env, chatId, userId, id) {
 async function onPreCheckout(q, env) {
   const reject = (error_message) =>
     tg(env, 'answerPreCheckoutQuery', { pre_checkout_query_id: q.id, ok: false, error_message });
+  const om = /^o:(\d+)$/.exec(q.invoice_payload || '');
+  if (om) return orderPreCheckout(q, env, Number(om[1]));
   const m = /^p:(\d+)$/.exec(q.invoice_payload || '');
   const p = m && (await getProduct(env, Number(m[1])));
   if (!p || !p.active) return reject('Этот плагин больше не продаётся.');
@@ -514,6 +528,8 @@ async function onPaid(msg, env) {
   const sp = msg.successful_payment;
   const from = msg.from;
   await saveUser(env, from);
+  const om = /^o:(\d+)$/.exec(sp.invoice_payload || '');
+  if (om) return orderPaid(msg, env, Number(om[1]));
   const productId = Number((/^p:(\d+)$/.exec(sp.invoice_payload || '') || [])[1]);
 
   const res = await env.DB.prepare(
@@ -581,6 +597,12 @@ const ADMIN_HELP =
   '/stats — статистика\n' +
   '/sales — последние продажи\n' +
   '/refund ID_платежа — вернуть звёзды покупателю\n\n' +
+  '<b>Заказы плагинов</b>\n' +
+  '/orders — активные заказы · /order ID — подробности\n' +
+  '/reply ID текст — написать заказчику\n' +
+  '/invoice ID цена — выставить счёт в звёздах\n' +
+  '/deliver ID — отправить готовый файл\n' +
+  '/reject ID [причина] — отклонить\n\n' +
   '/cancel — отменить текущее действие';
 
 const PLATFORM_KB = {
@@ -636,6 +658,7 @@ async function onAdminMessage(msg, text, env) {
     }
     if (/^\/set\b/i.test(text)) return done(send(env, chatId, 'Формат: <code>/set ID поле значение</code>. Подробнее: /admin'));
     if ((m = /^\/refund\s+(\S+)$/i.exec(text))) return done(adminRefund(env, chatId, m[1]));
+    if (await onAdminOrderCommand(env, chatId, uid, text)) return true;
     return false; // обычные команды (/start, /catalog…) работают и для админа
   }
 
@@ -658,6 +681,8 @@ async function onAdminMessage(msg, text, env) {
       await setState(env, uid, 'title', { file_id: msg.document.file_id, file_name: msg.document.file_name || '' });
       return done(send(env, chatId, 'Шаг 2/7. Название плагина (до 64 символов):'));
     }
+    case 'deliver':
+      return done(adminDeliverOrder(env, chatId, uid, msg, d));
     case 'photo': {
       if (text !== '-' && !photoId) return done(send(env, chatId, 'Пришлите картинку (как фото) или «-». /cancel — отмена.'));
       await env.DB.prepare('UPDATE products SET photo_id = ? WHERE id = ?').bind(photoId, d.id).run();
@@ -782,11 +807,408 @@ async function adminRefund(env, chatId, chargeId) {
   const s = await env.DB.prepare(
     'SELECT pu.*, p.title FROM purchases pu LEFT JOIN products p ON p.id = pu.product_id WHERE pu.charge_id = ?',
   ).bind(chargeId).first();
-  if (!s) return send(env, chatId, 'Платёж не найден. ID платежа можно посмотреть в /sales.');
+  if (!s) {
+    const o = await env.DB.prepare('SELECT * FROM orders WHERE charge_id = ?').bind(chargeId).first();
+    if (!o) return send(env, chatId, 'Платёж не найден. ID платежа можно посмотреть в /sales или /order ID.');
+    if (o.status === 'refunded') return send(env, chatId, 'Этот платёж уже возвращён.');
+    const rr = await tg(env, 'refundStarPayment', { user_id: o.user_id, telegram_payment_charge_id: chargeId });
+    if (!rr.ok) return send(env, chatId, `Не удалось вернуть: ${esc(rr.description)}`);
+    await env.DB.prepare("UPDATE orders SET status = 'refunded' WHERE id = ?").bind(o.id).run();
+    await send(env, o.user_id, `↩️ Вам возвращено ${o.price} ⭐ за заказ #${o.id}.`);
+    return send(env, chatId, `✅ Возвращено ${o.price} ⭐ по заказу #${o.id}.`);
+  }
   if (s.refunded) return send(env, chatId, 'Этот платёж уже возвращён.');
   const r = await tg(env, 'refundStarPayment', { user_id: s.user_id, telegram_payment_charge_id: chargeId });
   if (!r.ok) return send(env, chatId, `Не удалось вернуть: ${esc(r.description)}`);
   await env.DB.prepare('UPDATE purchases SET refunded = 1 WHERE charge_id = ?').bind(chargeId).run();
   await send(env, s.user_id, `↩️ Вам возвращено ${s.amount} ⭐ за «${esc(s.title || 'плагин')}».`);
   return send(env, chatId, `✅ Возвращено ${s.amount} ⭐ пользователю <code>${s.user_id}</code>.`);
+}
+
+// ───────────────────────────── Плагины на заказ ─────────────────────────────
+
+const ORDER_CORES = {
+  pm5: 'PocketMine-MP 5', pm4: 'PocketMine-MP 4', pm3: 'PocketMine-MP 3 / старые ядра',
+  nukkit: 'Nukkit / PowerNukkit', addon: 'Аддон Bedrock (.mcpack)', other: 'Другое / не знаю',
+};
+const ORDER_BUDGETS = { b1: 'до 100 ⭐', b2: '100–300 ⭐', b3: '300–700 ⭐', b4: 'от 700 ⭐', b0: '🤝 Обсудим' };
+const ORDER_DEADLINES = { d1: '🐢 Не срочно', d2: '📅 В течение недели', d3: '⚡ Срочно (1–3 дня)' };
+const ORDER_STATUS = {
+  new: '🕐 На рассмотрении', accepted: '🛠 Принят — готовим цену', invoiced: '💳 Ожидает оплаты',
+  paid: '⚙️ Оплачен — в работе', done: '🎉 Готов', rejected: '❌ Отклонён', refunded: '↩️ Возврат',
+};
+const OPEN_STATUSES = ['new', 'accepted', 'invoiced', 'paid'];
+const MAX_OPEN_ORDERS = 3;
+const ORDER_CANCEL_ROW = [btn('✖️ Отменить заявку', 'ord:cancel')];
+
+const getOrder = (env, id) => env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first();
+const userLink = (o) => (o.username ? `@${esc(o.username)}` : `<a href="tg://user?id=${o.user_id}">покупатель</a>`);
+
+function choiceKeyboard(map, prefix, perRow = 2) {
+  const rows = [];
+  const items = Object.entries(map);
+  for (let i = 0; i < items.length; i += perRow) {
+    rows.push(items.slice(i, i + perRow).map(([k, v]) => btn(v, `${prefix}:${k}`)));
+  }
+  rows.push(ORDER_CANCEL_ROW);
+  return { inline_keyboard: rows };
+}
+
+function orderSummary(o) {
+  return (
+    `🧩 Ядро: <b>${esc(ORDER_CORES[o.core] || o.core)}</b>${o.version ? ` · ${esc(o.version)}` : ''}\n` +
+    `📌 Плагин: <b>${esc(o.title)}</b>\n` +
+    `💰 Бюджет: ${esc(ORDER_BUDGETS[o.budget] || o.budget)}\n` +
+    `⏱ Срок: ${esc(ORDER_DEADLINES[o.deadline] || o.deadline)}\n` +
+    (o.attachment ? '📎 Вложение: есть\n' : '') +
+    `\n📝 <b>Описание</b>\n<blockquote expandable>${esc(o.description)}</blockquote>`
+  );
+}
+
+async function editOrSend(env, chatId, msg, text, keyboard) {
+  const reply_markup = { inline_keyboard: keyboard };
+  if (msg && !msg.photo) {
+    const r = await tg(env, 'editMessageText', {
+      chat_id: chatId, message_id: msg.message_id, text, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup,
+    });
+    if (r.ok || /not modified/i.test(r.description || '')) return r;
+  }
+  return send(env, chatId, text, { reply_markup });
+}
+
+async function showOrderInfo(env, chatId, msg) {
+  const caption =
+    `🛠 <b>Плагин на заказ</b>\n${LINE}\n` +
+    'Нужен плагин, которого нет в каталоге? Опишите идею — напишем его под ваш сервер.\n\n' +
+    '<b>Как это работает</b>\n' +
+    '1️⃣ Заполняете заявку — это минута\n' +
+    '2️⃣ Мы оцениваем задачу и называем цену\n' +
+    '3️⃣ Оплачиваете звёздами ⭐ прямо в боте\n' +
+    '4️⃣ Готовый плагин приходит в этот чат\n\n' +
+    '🧩 Ядра: PocketMine-MP 3/4/5, Nukkit, аддоны Bedrock\n' +
+    '♻️ Мелкие правки после сдачи — бесплатно';
+  return render(env, chatId, msg, image(env, 'order'), caption, [
+    [btn('📝 Оформить заявку', 'ord:new')],
+    [btn('📋 Мои заказы', 'ord:my')],
+    [btn('🏠 Меню', 'home')],
+  ]);
+}
+
+async function startOrder(env, chatId, from) {
+  const { n } = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM orders WHERE user_id = ? AND status IN (${OPEN_STATUSES.map(() => '?').join(',')})`,
+  ).bind(from.id, ...OPEN_STATUSES).first();
+  if (n >= MAX_OPEN_ORDERS) {
+    return send(env, chatId,
+      `У вас уже ${n} активных заказа. Дождитесь их выполнения или напишите нам по одному из них в «📋 Мои заказы».`,
+      { reply_markup: { inline_keyboard: [[btn('📋 Мои заказы', 'ord:my')]] } });
+  }
+  await setState(env, from.id, 'ord_core', {});
+  return send(env, chatId,
+    `📝 <b>Заявка на плагин</b>\n${LINE}\nШаг 1/6. Для какого ядра нужен плагин?`,
+    { reply_markup: choiceKeyboard(ORDER_CORES, 'ord:core') });
+}
+
+const ORDER_PROMPTS = {
+  ord_version: () => ({
+    text: 'Шаг 2/6. Какая версия ядра или игры? Например: <code>5.21</code> или <code>1.21.50</code>',
+    kb: { inline_keyboard: [[btn('🤷 Не знаю', 'ord:ver:skip')], ORDER_CANCEL_ROW] },
+  }),
+  ord_title: () => ({
+    text: 'Шаг 3/6. Коротко назовите плагин. Например: <i>«Кейсы с донатом»</i> или <i>«Защита спавна»</i>',
+    kb: { inline_keyboard: [ORDER_CANCEL_ROW] },
+  }),
+  ord_desc: () => ({
+    text: 'Шаг 4/6. Опишите подробно, что должен делать плагин:\n' +
+      '• команды и кто может их использовать\n• как это выглядит для игрока (формы, сообщения)\n' +
+      '• настройки в конфиге\n\nМожно прислать скриншот или файл-пример — описание добавьте в подпись.',
+    kb: { inline_keyboard: [ORDER_CANCEL_ROW] },
+  }),
+  ord_budget: () => ({ text: 'Шаг 5/6. Ваш бюджет:', kb: choiceKeyboard(ORDER_BUDGETS, 'ord:bud') }),
+  ord_deadline: () => ({ text: 'Шаг 6/6. Когда нужен плагин?', kb: choiceKeyboard(ORDER_DEADLINES, 'ord:dl', 1) }),
+};
+
+async function orderStep(env, chatId, userId, step, data, msg = null) {
+  await setState(env, userId, step, data);
+  if (step === 'ord_confirm') {
+    return editOrSend(env, chatId, msg, `📝 <b>Проверьте заявку</b>\n${LINE}\n${orderSummary(data)}`, [
+      [btn('✅ Отправить заявку', 'ord:send')],
+      [btn('🔄 Заполнить заново', 'ord:new'), btn('✖️ Отмена', 'ord:cancel')],
+    ]);
+  }
+  const { text, kb } = ORDER_PROMPTS[step]();
+  return editOrSend(env, chatId, msg, text, kb.inline_keyboard);
+}
+
+// Текстовые ответы в анкете заказа и переписке по заказу. Возвращает true, если сообщение обработано.
+async function onOrderMessage(msg, env) {
+  const uid = msg.from.id;
+  const chatId = msg.chat.id;
+  const state = await getState(env, uid);
+  if (!state || !state.step.startsWith('ord_')) return false;
+  const d = state.data;
+  const body = (msg.text || msg.caption || '').trim();
+
+  switch (state.step) {
+    case 'ord_version':
+      if (!body || body.length > 32) return done(send(env, chatId, 'Версия — до 32 символов, или нажмите «Не знаю».'));
+      return done(orderStep(env, chatId, uid, 'ord_title', { ...d, version: body }));
+    case 'ord_title':
+      if (!body || body.length > 64) return done(send(env, chatId, 'Название — от 1 до 64 символов.'));
+      return done(orderStep(env, chatId, uid, 'ord_desc', { ...d, title: body }));
+    case 'ord_desc': {
+      if (body.length < 10) return done(send(env, chatId, 'Опишите задачу чуть подробнее — хотя бы пару предложений.'));
+      if (body.length > 3000) return done(send(env, chatId, 'Описание — до 3000 символов. Сократите, пожалуйста.'));
+      const photo = msg.photo?.length ? msg.photo[msg.photo.length - 1].file_id : null;
+      const attachment = photo || msg.document?.file_id || null;
+      const attachment_type = photo ? 'photo' : msg.document ? 'document' : null;
+      return done(orderStep(env, chatId, uid, 'ord_budget', { ...d, description: body, attachment, attachment_type }));
+    }
+    case 'ord_msg': {
+      const o = await getOrder(env, d.id);
+      await clearState(env, uid);
+      if (!o || o.user_id !== uid || !body) return done(send(env, chatId, 'Сообщение не отправлено.'));
+      for (const adminId of adminIds(env)) {
+        await send(env, adminId,
+          `💬 <b>Сообщение по заказу #${o.id}</b> от ${userLink(o)}\n${LINE}\n${esc(body)}\n\n` +
+          `Ответить: <code>/reply ${o.id} текст</code>`);
+      }
+      return done(send(env, chatId, '✅ Сообщение отправлено, ответ придёт в этот чат.', {
+        reply_markup: { inline_keyboard: [[btn('📋 Мои заказы', 'ord:my')]] },
+      }));
+    }
+    default:
+      return done(send(env, chatId, 'Выберите вариант кнопкой выше 👆 или отмените заявку.', {
+        reply_markup: { inline_keyboard: [ORDER_CANCEL_ROW] },
+      }));
+  }
+}
+
+async function onOrderCallback(q, env, data, chatId, msg) {
+  const uid = q.from.id;
+  let m;
+  const state = await getState(env, uid);
+  const d = state?.data || {};
+
+  if (data === 'order') return void (await showOrderInfo(env, chatId, msg));
+  if (data === 'ord:new') return void (await startOrder(env, chatId, q.from));
+  if (data === 'ord:my') return void (await showMyOrders(env, chatId, msg, uid));
+  if (data === 'ord:cancel') {
+    if (state?.step.startsWith('ord_')) await clearState(env, uid);
+    return void (await editOrSend(env, chatId, msg?.photo ? null : msg, '✖️ Заявка отменена.', [
+      [btn('🛠 Плагин на заказ', 'order'), btn('🏠 Меню', 'home')],
+    ]));
+  }
+  if ((m = /^ord:core:(\w+)$/.exec(data)) && state?.step === 'ord_core' && ORDER_CORES[m[1]]) {
+    return void (await orderStep(env, chatId, uid, 'ord_version', { ...d, core: m[1] }, msg));
+  }
+  if (data === 'ord:ver:skip' && state?.step === 'ord_version') {
+    return void (await orderStep(env, chatId, uid, 'ord_title', { ...d, version: '' }, msg));
+  }
+  if ((m = /^ord:bud:(\w+)$/.exec(data)) && state?.step === 'ord_budget' && ORDER_BUDGETS[m[1]]) {
+    return void (await orderStep(env, chatId, uid, 'ord_deadline', { ...d, budget: m[1] }, msg));
+  }
+  if ((m = /^ord:dl:(\w+)$/.exec(data)) && state?.step === 'ord_deadline' && ORDER_DEADLINES[m[1]]) {
+    return void (await orderStep(env, chatId, uid, 'ord_confirm', { ...d, deadline: m[1] }, msg));
+  }
+  if (data === 'ord:send' && state?.step === 'ord_confirm') return void (await submitOrder(env, chatId, q.from, d, msg));
+  if ((m = /^ord:pay:(\d+)$/.exec(data))) {
+    const o = await getOrder(env, Number(m[1]));
+    if (!o || o.user_id !== uid || o.status !== 'invoiced') return 'Этот счёт уже неактуален.';
+    const r = await sendOrderInvoice(env, o);
+    return r.ok ? undefined : 'Не удалось создать счёт, попробуйте позже.';
+  }
+  if ((m = /^ord:msg:(\d+)$/.exec(data))) {
+    const o = await getOrder(env, Number(m[1]));
+    if (!o || o.user_id !== uid) return 'Заказ не найден.';
+    await setState(env, uid, 'ord_msg', { id: o.id });
+    return void (await send(env, chatId, `💬 Напишите сообщение по заказу #${o.id} — мы получим его сразу:`, {
+      reply_markup: { inline_keyboard: [ORDER_CANCEL_ROW] },
+    }));
+  }
+  if ((m = /^ord_(a|r):(\d+)$/.exec(data)) && isAdmin(env, uid)) {
+    const notice = await adminSetOrderStatus(env, Number(m[2]), m[1] === 'a' ? 'accepted' : 'rejected');
+    if (msg) await tg(env, 'editMessageReplyMarkup', { chat_id: chatId, message_id: msg.message_id, reply_markup: { inline_keyboard: [] } });
+    return notice;
+  }
+  return 'Это действие уже неактуально.';
+}
+
+async function submitOrder(env, chatId, from, d, msg) {
+  const r = await env.DB.prepare(
+    `INSERT INTO orders (user_id, username, core, version, title, description, budget, deadline, attachment, attachment_type, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(from.id, from.username || null, d.core, d.version || '', d.title, d.description, d.budget, d.deadline,
+    d.attachment || null, d.attachment_type || null, now()).run();
+  await clearState(env, from.id);
+  const o = await getOrder(env, r.meta.last_row_id);
+
+  for (const adminId of adminIds(env)) {
+    await send(env, adminId,
+      `📝 <b>Новый заказ #${o.id}</b>\n${LINE}\n👤 ${userLink(o)} (<code>${o.user_id}</code>)\n${orderSummary(o)}\n\n` +
+      `💬 Ответить: <code>/reply ${o.id} текст</code>\n💳 Выставить счёт: <code>/invoice ${o.id} цена</code>`,
+      { reply_markup: { inline_keyboard: [[btn('✅ Принять', `ord_a:${o.id}`), btn('❌ Отклонить', `ord_r:${o.id}`)]] } });
+    if (o.attachment) {
+      const method = o.attachment_type === 'photo' ? 'sendPhoto' : 'sendDocument';
+      await tg(env, method, { chat_id: adminId, [o.attachment_type === 'photo' ? 'photo' : 'document']: o.attachment,
+        caption: `📎 Вложение к заказу #${o.id}` });
+    }
+  }
+  return editOrSend(env, chatId, msg,
+    `✅ <b>Заявка #${o.id} отправлена!</b>\n\nМы изучим задачу и напишем вам в этот чат с ценой и сроками. ` +
+    'Обычно это занимает несколько часов.', [[btn('📋 Мои заказы', 'ord:my'), btn('🏠 Меню', 'home')]]);
+}
+
+async function showMyOrders(env, chatId, msg, userId) {
+  const { results } = await env.DB.prepare('SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT 6').bind(userId).all();
+  let caption = `📋 <b>Мои заказы</b>\n${LINE}\n`;
+  const kb = [];
+  if (!results.length) {
+    caption += 'Заказов пока нет.\n\nОпишите идею плагина — и мы его напишем 🛠';
+  } else {
+    caption += results.map((o) =>
+      `<b>#${o.id}</b> ${esc(o.title)}\n${ORDER_STATUS[o.status] || o.status}${o.price ? ` · ${o.price} ⭐` : ''}`).join('\n\n');
+    for (const o of results) {
+      if (o.status === 'invoiced') kb.push([btn(`💳 Оплатить #${o.id} · ${o.price} ⭐`, `ord:pay:${o.id}`)]);
+    }
+    const active = results.filter((o) => OPEN_STATUSES.includes(o.status)).slice(0, 3);
+    for (const o of active) kb.push([btn(`💬 Написать по заказу #${o.id}`, `ord:msg:${o.id}`)]);
+  }
+  kb.push([btn('📝 Новая заявка', 'ord:new')]);
+  kb.push([btn('⬅️ Назад', 'order'), btn('🏠 Меню', 'home')]);
+  return render(env, chatId, msg, image(env, 'order'), caption, kb);
+}
+
+function sendOrderInvoice(env, o) {
+  return tg(env, 'sendInvoice', {
+    chat_id: o.user_id,
+    title: `Заказ #${o.id}`.slice(0, 32),
+    description: `Плагин на заказ: ${o.title}`.slice(0, 255),
+    payload: `o:${o.id}`,
+    currency: 'XTR',
+    prices: [{ label: `Заказ #${o.id}`, amount: o.price }],
+    photo_url: imageUrl(env, 'order'),
+    photo_width: 1280,
+    photo_height: 640,
+  });
+}
+
+async function orderPreCheckout(q, env, id) {
+  const o = await getOrder(env, id);
+  const ok = o && o.status === 'invoiced' && o.user_id === q.from.id && q.currency === 'XTR' && q.total_amount === o.price;
+  return tg(env, 'answerPreCheckoutQuery', ok
+    ? { pre_checkout_query_id: q.id, ok: true }
+    : { pre_checkout_query_id: q.id, ok: false, error_message: 'Счёт неактуален. Откройте «Мои заказы» — там актуальная цена.' });
+}
+
+async function orderPaid(msg, env, id) {
+  const sp = msg.successful_payment;
+  const r = await env.DB.prepare("UPDATE orders SET status = 'paid', charge_id = ? WHERE id = ? AND status = 'invoiced'")
+    .bind(sp.telegram_payment_charge_id, id).run();
+  if (!r.meta.changes) return; // повторная доставка того же платежа
+  const o = await getOrder(env, id);
+  for (const adminId of adminIds(env)) {
+    await send(env, adminId,
+      `💰 <b>Оплачен заказ #${o.id}</b> — ${sp.total_amount} ⭐\n📌 ${esc(o.title)}\n👤 ${userLink(o)}\n🧾 <code>${esc(sp.telegram_payment_charge_id)}</code>\n\n` +
+      `Когда будет готово: <code>/deliver ${o.id}</code>`);
+  }
+  await send(env, msg.chat.id,
+    `✅ <b>Оплата получена!</b>\n\nПриступаем к заказу #${o.id} «${esc(o.title)}». Готовый плагин придёт в этот чат.`,
+    { reply_markup: { inline_keyboard: [[btn('💬 Написать по заказу', `ord:msg:${o.id}`)]] } });
+}
+
+async function adminSetOrderStatus(env, id, status) {
+  const o = await getOrder(env, id);
+  if (!o) return 'Заказ не найден.';
+  if (!['new', 'accepted'].includes(o.status)) return `Заказ #${id} уже: ${ORDER_STATUS[o.status]}`;
+  await env.DB.prepare('UPDATE orders SET status = ? WHERE id = ?').bind(status, id).run();
+  if (status === 'accepted') {
+    await send(env, o.user_id,
+      `🛠 <b>Заказ #${id} принят!</b>\n\nМы изучаем задачу «${esc(o.title)}» и скоро пришлём цену и сроки.`,
+      { reply_markup: { inline_keyboard: [[btn('💬 Написать по заказу', `ord:msg:${id}`)]] } });
+    return `Заказ #${id} принят. Выставить счёт: /invoice ${id} цена`;
+  }
+  await send(env, o.user_id,
+    `❌ <b>Заказ #${id} отклонён</b>\n\nК сожалению, мы не сможем взяться за «${esc(o.title)}». ` +
+    `Вопросы — ${esc(support(env))}.`);
+  return `Заказ #${id} отклонён.`;
+}
+
+// Админ-команды заказов. Возвращает true, если команда обработана.
+async function onAdminOrderCommand(env, chatId, uid, text) {
+  let m;
+  if (/^\/orders$/i.test(text)) {
+    const { results } = await env.DB.prepare(
+      `SELECT * FROM orders WHERE status IN (${OPEN_STATUSES.map(() => '?').join(',')}) ORDER BY id DESC LIMIT 40`,
+    ).bind(...OPEN_STATUSES).all();
+    if (!results.length) return done(send(env, chatId, 'Активных заказов нет.'));
+    return done(sendLong(env, chatId, [`📋 <b>Активные заказы</b>\n${LINE}`, ...results.map((o) =>
+      `<b>#${o.id}</b> ${esc(o.title)} — ${userLink(o)}\n    ${ORDER_STATUS[o.status]}${o.price ? ` · ${o.price} ⭐` : ''} · подробнее: /order ${o.id}`)]));
+  }
+  if ((m = /^\/order\s+(\d+)$/i.exec(text))) {
+    const o = await getOrder(env, Number(m[1]));
+    if (!o) return done(send(env, chatId, 'Заказ не найден.'));
+    await send(env, chatId,
+      `📝 <b>Заказ #${o.id}</b> — ${ORDER_STATUS[o.status]}${o.price ? ` · ${o.price} ⭐` : ''}\n${LINE}\n` +
+      `👤 ${userLink(o)} (<code>${o.user_id}</code>)\n${orderSummary(o)}`);
+    if (o.attachment) {
+      await tg(env, o.attachment_type === 'photo' ? 'sendPhoto' : 'sendDocument', {
+        chat_id: chatId, [o.attachment_type === 'photo' ? 'photo' : 'document']: o.attachment, caption: `📎 Вложение к заказу #${o.id}` });
+    }
+    return true;
+  }
+  if ((m = /^\/reply\s+(\d+)\s+([\s\S]+)$/i.exec(text))) {
+    const o = await getOrder(env, Number(m[1]));
+    if (!o) return done(send(env, chatId, 'Заказ не найден.'));
+    const r = await send(env, o.user_id, `💬 <b>Сообщение по заказу #${o.id}</b>\n${LINE}\n${esc(m[2].trim())}`, {
+      reply_markup: { inline_keyboard: [[btn('✍️ Ответить', `ord:msg:${o.id}`)]] },
+    });
+    return done(send(env, chatId, r.ok ? `✅ Отправлено покупателю по заказу #${o.id}.` : 'Не удалось отправить (пользователь заблокировал бота?).'));
+  }
+  if ((m = /^\/invoice\s+(\d+)\s+(\d+)$/i.exec(text))) {
+    const o = await getOrder(env, Number(m[1]));
+    const price = Number(m[2]);
+    if (!o) return done(send(env, chatId, 'Заказ не найден.'));
+    if (!['new', 'accepted', 'invoiced'].includes(o.status)) return done(send(env, chatId, `Нельзя выставить счёт: заказ ${ORDER_STATUS[o.status]}.`));
+    if (price < 1 || price > MAX_PRICE) return done(send(env, chatId, `Цена — от 1 до ${MAX_PRICE} ⭐.`));
+    await env.DB.prepare("UPDATE orders SET status = 'invoiced', price = ? WHERE id = ?").bind(price, o.id).run();
+    await send(env, o.user_id,
+      `💳 <b>Цена заказа #${o.id}: ${price} ⭐</b>\n\n«${esc(o.title)}» — оплатите счёт ниже, и мы приступим к работе 👇`);
+    const r = await sendOrderInvoice(env, { ...o, price });
+    return done(send(env, chatId, r.ok ? `✅ Счёт на ${price} ⭐ по заказу #${o.id} отправлен.` : 'Не удалось отправить счёт.'));
+  }
+  if ((m = /^\/deliver\s+(\d+)$/i.exec(text))) {
+    const o = await getOrder(env, Number(m[1]));
+    if (!o) return done(send(env, chatId, 'Заказ не найден.'));
+    await setState(env, uid, 'deliver', { id: o.id });
+    return done(send(env, chatId,
+      `Пришлите файл плагина для заказа #${o.id} документом.${o.status !== 'paid' ? `\n⚠️ Заказ ещё не оплачен (${ORDER_STATUS[o.status]}).` : ''}`));
+  }
+  if ((m = /^\/reject\s+(\d+)(?:\s+([\s\S]+))?$/i.exec(text))) {
+    const o = await getOrder(env, Number(m[1]));
+    if (!o) return done(send(env, chatId, 'Заказ не найден.'));
+    if (!OPEN_STATUSES.includes(o.status) || o.status === 'paid') {
+      return done(send(env, chatId, `Нельзя отклонить: заказ ${ORDER_STATUS[o.status]}. Для оплаченного сначала /refund.`));
+    }
+    await env.DB.prepare("UPDATE orders SET status = 'rejected' WHERE id = ?").bind(o.id).run();
+    await send(env, o.user_id, `❌ <b>Заказ #${o.id} отклонён</b>` + (m[2] ? `\n\nПричина: ${esc(m[2].trim())}` : ''));
+    return done(send(env, chatId, `Заказ #${o.id} отклонён.`));
+  }
+  return false;
+}
+
+async function adminDeliverOrder(env, chatId, uid, msg, d) {
+  if (!msg.document) return send(env, chatId, 'Нужен файл, отправленный как документ. /cancel — отмена.');
+  const o = await getOrder(env, d.id);
+  await clearState(env, uid);
+  const r = await tg(env, 'sendDocument', {
+    chat_id: o.user_id,
+    document: msg.document.file_id,
+    caption: `🎉 <b>Ваш плагин готов!</b>\n${LINE}\n📌 Заказ #${o.id}: ${esc(o.title)}\n\nСпасибо за заказ! Если нужны правки — напишите нам.`,
+    parse_mode: 'HTML',
+    reply_markup: { inline_keyboard: [[btn('💬 Написать по заказу', `ord:msg:${o.id}`)]] },
+  });
+  if (!r.ok) return send(env, chatId, 'Не удалось отправить файл покупателю.');
+  await env.DB.prepare("UPDATE orders SET status = 'done' WHERE id = ?").bind(o.id).run();
+  return send(env, chatId, `✅ Плагин по заказу #${o.id} отправлен покупателю.`);
 }
