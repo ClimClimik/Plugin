@@ -58,8 +58,13 @@ const USER_COMMANDS = [
   { command: 'my', description: '📦 Мои покупки' },
   { command: 'order', description: '🛠 Плагин на заказ' },
   { command: 'paysupport', description: '🆘 Помощь и поддержка' },
+  { command: 'support', description: '💬 Написать в поддержку' },
   { command: 'about', description: 'ℹ️ О магазине' },
   { command: 'terms', description: '📄 Условия продажи' },
+];
+const AGENT_COMMANDS = [
+  { command: 'tickets', description: '💬 Обращения в поддержку' },
+  { command: 'cancel', description: '✖️ Отменить ответ' },
 ];
 const ADMIN_COMMANDS = [
   { command: 'admin', description: '🛠 Админ-панель' },
@@ -68,6 +73,8 @@ const ADMIN_COMMANDS = [
   { command: 'orders', description: '📝 Заказы плагинов' },
   { command: 'stats', description: '📊 Статистика' },
   { command: 'sales', description: '🧾 Последние продажи' },
+  { command: 'tickets', description: '💬 Обращения в поддержку' },
+  { command: 'staff', description: '👥 Сотрудники поддержки' },
   { command: 'broadcast', description: '📣 Рассылка' },
   { command: 'kaspi', description: '💳 Оплата Kaspi' },
   { command: 'crypto', description: '🪙 Оплата CryptoBot' },
@@ -129,6 +136,10 @@ export default {
     }
     if (url.pathname === '/app/api/catalog' && request.method === 'GET') return appCatalog(request, env);
     if (url.pathname === '/app/api/action' && request.method === 'POST') return appAction(request, env);
+    if (url.pathname === '/app/api/support' && request.method === 'GET') return appSupportGet(request, env);
+    if (url.pathname === '/app/api/support' && request.method === 'POST') return appSupportPost(request, env);
+    const supImg = /^\/app\/supimg\/(\d+)$/.exec(url.pathname);
+    if (supImg && request.method === 'GET') return appSupportImage(request, env, ctx, Number(supImg[1]), url.searchParams.get('s'));
     const appImg = /^\/app\/img\/(\d+)$/.exec(url.pathname);
     if (appImg && request.method === 'GET') return appImage(request, env, ctx, Number(appImg[1]));
 
@@ -192,6 +203,10 @@ async function setup(env, { avatar = false } = {}) {
       commands: [...USER_COMMANDS, ...ADMIN_COMMANDS], scope: { type: 'chat', chat_id: Number(id) },
     });
   }
+  const admins = adminIds(env);
+  for (const id of await supportAgents(env)) {
+    if (!admins.includes(id)) await setAgentCommands(env, id);
+  }
   out.description = await tg(env, 'setMyDescription', { description: BOT_DESCRIPTION.slice(0, 512) });
   out.short_description = await tg(env, 'setMyShortDescription', { short_description: BOT_SHORT_DESCRIPTION.slice(0, 120) });
   // Кнопка слева от поля ввода открывает каталог; у админов остаётся меню команд
@@ -241,7 +256,8 @@ const visibleLength = (html) => html.replace(/<[^>]+>/g, '').replace(/&(lt|gt|am
 const now = () => Math.floor(Date.now() / 1000);
 const adminIds = (env) => (env.ADMIN_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
 const isAdmin = (env, id) => adminIds(env).includes(String(id));
-const support = (env) => env.SUPPORT_CONTACT || 'администратору магазина';
+// Связь с поддержкой — через чат в боте/каталоге, личный контакт владельца не показываем
+const support = () => 'в поддержку';
 const shopName = (env) => env.SHOP_NAME || 'Minecraft Plugins Shop';
 const imageUrl = (env, name) => `${env.ORIGIN}/${name}.jpg?v=${ASSET_VERSION}`;
 const image = (env, name) => ({ asset: name }); // картинка бота: при показе берётся из кэша file_id или по ссылке
@@ -394,9 +410,11 @@ async function onMessage(msg, env) {
   await saveUser(env, from);
   const text = (msg.text || '').trim();
 
+  if (await onStaffMessage(msg, text, env)) return;
   if (isAdmin(env, from.id) && (await onAdminMessage(msg, text, env))) return;
   if (!text.startsWith('/') && (await onKaspiMessage(msg, env))) return;
   if (!text.startsWith('/') && (await onOrderMessage(msg, env))) return;
+  if (!text.startsWith('/') && (await onSupportUserMessage(msg, env))) return;
 
   const [rawCmd, arg] = text.split(/\s+/);
   const cmd = (rawCmd || '').toLowerCase().replace(/@.*$/, '');
@@ -405,7 +423,10 @@ async function onMessage(msg, env) {
 
   if (cmd === '/start') {
     const st = await getState(env, from.id);
-    if (st?.step.startsWith('ord_') || st?.step.startsWith('kp_')) await clearState(env, from.id);
+    if (st?.step.startsWith('ord_') || st?.step.startsWith('kp_') || st?.step === 'sup_msg') await clearState(env, from.id);
+    const inv = /^staff_([a-f0-9]{16,})$/.exec(arg || '');
+    if (inv) return acceptStaffInvite(env, from, inv[1]);
+    if (arg === 'support') return showHelp(env, chatId, null);
     await removeLegacyKeyboard(env, chatId);
     const deep = /^p_(\d+)$/.exec(arg || '');
     if (deep) return showProduct(env, chatId, null, from.id, Number(deep[1]), 'all', 0);
@@ -413,7 +434,8 @@ async function onMessage(msg, env) {
   }
   if (cmd === '/catalog' || legacy === 'home') return showHome(env, chatId, null, from);
   if (cmd === '/my' || legacy === 'my') return showMyPurchases(env, chatId, null, from.id);
-  if (cmd === '/paysupport' || cmd === '/support' || cmd === '/help' || legacy === 'help') return showHelp(env, chatId, null);
+  if (cmd === '/paysupport' || cmd === '/help' || legacy === 'help') return showHelp(env, chatId, null);
+  if (cmd === '/support') return supportPrompt(env, chatId, from.id);
   if (cmd === '/terms') return showTerms(env, chatId, null);
   if (cmd === '/about') return showAbout(env, chatId, null);
   if (cmd === '/order') return showOrderInfo(env, chatId, null);
@@ -473,6 +495,8 @@ async function onCallback(q, env) {
     notice = await onCryptoCallback(q, env, data, chatId);
   } else if (/^kp[a-z]*:/.test(data)) {
     notice = await onKaspiCallback(q, env, data, chatId, msg);
+  } else if (/^sup/.test(data)) {
+    notice = await onSupportCallback(q, env, data, chatId, msg);
   } else if (data === 'order' || data.startsWith('ord')) {
     notice = await onOrderCallback(q, env, data, chatId, msg);
   }
@@ -625,10 +649,9 @@ async function showHelp(env, chatId, msg) {
       : '') +
     '<b>Потеряли файл?</b>\nОн всегда есть в разделе «📦 Мои покупки».\n\n' +
     '<b>Нужно что-то поправить?</b>\n7 дней после покупки правки бесплатно — просто напишите нам.\n\n' +
-    `<b>Что-то не работает?</b>\nНапишите ${esc(support(env))} — поможем с установкой или вернём звёзды.`;
-  const kb = [];
-  const contact = support(env);
-  if (/^@\w{4,}$/.test(contact)) kb.push([{ text: '✍️ Написать в поддержку', url: `https://t.me/${contact.slice(1)}` }]);
+    '<b>Что-то не работает?</b>\nНапишите в поддержку прямо здесь — поможем с установкой и настройкой, а если не получится — вернём деньги. ' +
+    'Ответ придёт в этот чат.';
+  const kb = supportButtons(env);
   kb.push([btn('📄 Условия продажи', 'terms')]);
   kb.push([btn('🏠 Меню', 'home')]);
   return render(env, chatId, msg, image(env, 'banner'), caption, kb);
@@ -653,11 +676,10 @@ async function showAbout(env, chatId, msg) {
     '✏️ Бесплатные правки 7 дней после покупки — напишите, что изменить, и мы доработаем\n' +
     '♻️ Обновления купленных плагинов — бесплатно и навсегда\n' +
     '⚙️ Всё настраивается в config.yml, всё на русском\n' +
-    `💬 Живая поддержка: ${esc(support(env))} — поможем установить и настроить\n\n` +
+    '💬 Живая поддержка прямо в боте — поможем установить и настроить\n\n' +
     '🛠 Нужен свой плагин? Напишем под ваш сервер.';
   const kb = [[appButton(env, '🛒 Каталог'), btn('🛠 Плагин на заказ', 'order')]];
-  const contact = support(env);
-  if (/^@\w{4,}$/.test(contact)) kb.push([{ text: '✍️ Написать нам', url: `https://t.me/${contact.slice(1)}` }]);
+  kb.push([{ text: '💬 Написать в поддержку', web_app: { url: supportAppUrl(env) } }]);
   kb.push([btn('📄 Условия', 'terms'), btn('🏠 Меню', 'home')]);
   return render(env, chatId, msg, image(env, 'about'), caption, kb);
 }
@@ -669,7 +691,7 @@ async function showTerms(env, chatId, msg) {
     '• Перед покупкой проверьте платформу и версию в карточке плагина.\n' +
     '• Обновления купленных плагинов бесплатны — их можно скачать в «Мои покупки».\n' +
     `• В течение 7 дней после покупки — бесплатные правки: напишите ${esc(support(env))}, что нужно изменить, и мы доработаем плагин.\n` +
-    `• Если плагин не работает и проблему не удаётся решить, возможен возврат звёзд по обращению в поддержку (${esc(support(env))}).\n` +
+    `• Если плагин не работает и проблему не удаётся решить, возможен возврат денег по обращению в поддержку.\n` +
     '• Перепродажа и публикация файлов плагинов запрещены.';
   return render(env, chatId, msg, image(env, 'banner'), caption, [[btn('⬅️ Назад', 'help'), btn('🏠 Меню', 'home')]]);
 }
@@ -787,6 +809,7 @@ const ADMIN_HELP =
   '/sales — последние продажи\n' +
   '/refund ID_платежа — вернуть звёзды покупателю\n' +
   '/broadcast — рассылка всем пользователям бота\n' +
+  '/tickets — обращения в поддержку · /staff — сотрудники поддержки\n' +
   '/kaspi — оплата через Kaspi (настройка и проверка оплат)\n' +
   '/crypto — оплата криптой через @CryptoBot\n\n' +
   '<b>Заказы плагинов</b>\n' +
@@ -851,6 +874,7 @@ async function onAdminMessage(msg, text, env) {
     if (cmd === '/kaspi') return done(onAdminKaspiCommand(env, chatId, uid, text));
     if (cmd === '/broadcast') return done(onAdminBroadcastCommand(env, chatId, uid, text));
     if (cmd === '/crypto') return done(onAdminCryptoCommand(env, chatId, text));
+    if (cmd === '/staff') return done(onAdminStaffCommand(env, chatId, text));
     if ((m = /^\/set\s+(\d+)\s+(\w+)\s+([\s\S]+)$/i.exec(text))) {
       return done(adminSet(env, chatId, Number(m[1]), m[2].toLowerCase(), m[3].trim()));
     }
@@ -1376,7 +1400,7 @@ async function adminSetOrderStatus(env, id, status) {
   }
   await send(env, o.user_id,
     `❌ <b>Заказ #${id} отклонён</b>\n\nК сожалению, мы не сможем взяться за «${esc(o.title)}». ` +
-    `Вопросы — ${esc(support(env))}.`);
+    'Если есть вопросы — напишите в поддержку.', { reply_markup: { inline_keyboard: supportButtons(env) } });
   return `Заказ #${id} отклонён.`;
 }
 
@@ -1645,7 +1669,7 @@ async function kaspiDecision(env, id, approve) {
   if (!approve) {
     await send(env, k.user_id,
       `❌ <b>Оплата #${id} не подтверждена</b>\n\nМы не нашли платёж ${fmtKzt(k.amount)} за «${esc(k.title || 'плагин')}». ` +
-      `Если вы оплатили — напишите ${esc(support(env))} и приложите чек.`);
+      'Если вы оплатили — напишите в поддержку и приложите чек.', { reply_markup: { inline_keyboard: supportButtons(env) } });
     return `Оплата #${id} отклонена, покупатель уведомлён.`;
   }
   if (k.order_id) {
@@ -1993,10 +2017,12 @@ async function onAdminCryptoCommand(env, chatId, text) {
 // ───────────────────────────── Импорт готовых плагинов ─────────────────────────────
 
 // Загружает файл в Telegram (в чат админа), возвращает ответ Bot API
-async function tgUpload(env, method, chatId, field, data, filename, type) {
+async function tgUpload(env, method, chatId, field, data, filename, type, extra = {}) {
   const form = new FormData();
   form.append('chat_id', String(chatId));
-  form.append('disable_notification', 'true');
+  for (const [k, v] of Object.entries({ disable_notification: 'true', ...extra })) {
+    form.append(k, typeof v === 'string' ? v : JSON.stringify(v));
+  }
   form.append(field, new Blob([data], { type }), filename);
   const base = env.TG_API || 'https://api.telegram.org';
   const r = await fetch(`${base}/bot${env.BOT_TOKEN}/${method}`, { method: 'POST', body: form });
@@ -2203,6 +2229,7 @@ async function appCatalog(request, env) {
     shop: shopName(env), products, categories: CATEGORIES,
     platforms: Object.fromEntries(Object.entries(PLATFORMS).map(([k, v]) => [k, `${v.icon} ${v.name}`])),
     payments: { kaspi: kaspi.on, crypto: cpay.on },
+    support_unread: user ? await supportUnread(env, user.id) : 0,
   }, { headers: { 'cache-control': 'no-store' } });
 }
 
@@ -2294,4 +2321,411 @@ async function showSearch(env, chatId, from, query) {
   kb.push([appButton(env, '🔎 Каталог с фильтрами'), btn('🏠 Меню', 'home')]);
   return render(env, chatId, null, image(env, 'banner'),
     `🔎 <b>Поиск: «${esc(q)}»</b>\n${LINE}\nНайдено: <b>${found.length}</b>${found.length === 10 ? '+' : ''}\n\nВыберите плагин 👇`, kb);
+}
+
+// ───────────────────────────── Техподдержка ─────────────────────────────
+// Покупатель пишет из каталога (мини-приложение) или прямо в бота. Сообщения приходят сотрудникам поддержки
+// (админы + приглашённые через /staff invite), они отвечают ответом на сообщение — покупатель видит «Поддержка»,
+// без имён и личных контактов.
+
+const SUPPORT_RATE = 15; // не больше сообщений от покупателя за 10 минут
+const SUPPORT_MAX_TEXT = 2000;
+const SUPPORT_MAX_PHOTO = 8 * 1024 * 1024;
+const supportAppUrl = (env) => `${appUrl(env)}?support=1`;
+const supportButtons = (env) => [
+  [{ text: '💬 Чат с поддержкой', web_app: { url: supportAppUrl(env) } }],
+  [btn('✍️ Написать здесь, в боте', 'sup:write')],
+];
+
+async function supportAgents(env, settings) {
+  settings ??= await getSettings(env);
+  const ids = [...adminIds(env), ...String(settings.support_ids || '').split(',')].map((x) => x.trim()).filter(Boolean);
+  return [...new Set(ids)];
+}
+const isAgent = async (env, id) => isAdmin(env, id) || (await supportAgents(env)).includes(String(id));
+
+const setAgentCommands = (env, id) => tg(env, 'setMyCommands', {
+  commands: [...USER_COMMANDS, ...AGENT_COMMANDS], scope: { type: 'chat', chat_id: Number(id) },
+});
+
+const userName = (u) => `${esc(u?.first_name || 'Без имени')}${u?.username ? ` (@${esc(u.username)})` : ''}`;
+const clipText = (t, n) => (t.length > n ? `${t.slice(0, n)}…` : t);
+
+function sendSupportItem(env, chatId, item, caption, reply_markup) {
+  const extra = { chat_id: chatId, caption, parse_mode: 'HTML', reply_markup };
+  if (item.photo_id) return tg(env, 'sendPhoto', { ...extra, photo: item.photo_id });
+  if (item.doc_id) return tg(env, 'sendDocument', { ...extra, document: item.doc_id });
+  return send(env, chatId, caption, { reply_markup });
+}
+
+async function supportUnread(env, uid) {
+  const r = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM support_messages m JOIN support_tickets t ON t.user_id = m.user_id
+     WHERE m.user_id = ? AND m.from_staff = 1 AND m.id > t.user_read`,
+  ).bind(uid).first();
+  return r?.n || 0;
+}
+
+// Сообщение покупателя → в базу и всем сотрудникам поддержки
+async function supportSubmit(env, user, item) {
+  const text = String(item.text || '').trim();
+  if (!text && !item.photo_id && !item.doc_id && !item.photoData) return { ok: false, error: 'Напишите сообщение' };
+  if (text.length > SUPPORT_MAX_TEXT) return { ok: false, error: `Сообщение длиннее ${SUPPORT_MAX_TEXT} символов — разделите его` };
+  const recent = await env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM support_messages WHERE user_id = ? AND from_staff = 0 AND created_at > ?',
+  ).bind(user.id, now() - 600).first();
+  if (recent.n >= SUPPORT_RATE) return { ok: false, error: 'Слишком много сообщений подряд. Мы уже видим ваше обращение — подождите ответа.' };
+  const agents = await supportAgents(env);
+  if (!agents.length) return { ok: false, error: 'Поддержка временно недоступна, попробуйте позже' };
+
+  const ticket = await env.DB.prepare('SELECT status FROM support_tickets WHERE user_id = ?').bind(user.id).first();
+  const buys = await env.DB.prepare('SELECT COUNT(*) AS n FROM purchases WHERE user_id = ? AND refunded = 0').bind(user.id).first();
+  const media = item.photo_id || item.doc_id || item.photoData;
+  const caption =
+    `💬 <b>${!ticket || ticket.status === 'closed' ? 'Новое обращение' : 'Сообщение'} в поддержку</b>\n` +
+    `👤 ${userName(user)} · <code>${user.id}</code> · покупок: ${buys.n}\n${LINE}\n` +
+    (text ? `${esc(clipText(text, media ? 700 : SUPPORT_MAX_TEXT))}\n\n` : '') +
+    '<i>↩️ Ответьте на это сообщение — ответ получит покупатель</i>';
+  const kb = { inline_keyboard: [
+    [btn('✍️ Ответить', `sup_r:${user.id}`), btn('📜 История', `sup_h:${user.id}`)],
+    [btn('✅ Закрыть обращение', `sup_c:${user.id}`)],
+  ] };
+  let photoId = item.photo_id || null;
+  const links = [];
+  for (const a of agents) {
+    let r;
+    if (item.photoData && !photoId) {
+      r = await tgUpload(env, 'sendPhoto', a, 'photo', item.photoData, 'photo.jpg', item.photoType || 'image/jpeg',
+        { caption, parse_mode: 'HTML', reply_markup: kb, disable_notification: 'false' });
+      if (r.ok) photoId = r.result?.photo?.at(-1)?.file_id || null;
+    } else {
+      r = await sendSupportItem(env, a, { photo_id: photoId, doc_id: item.doc_id }, caption, kb);
+    }
+    if (r.ok) links.push([Number(a), r.result.message_id]);
+  }
+  if (item.photoData && !photoId) return { ok: false, error: 'Не удалось отправить фото, попробуйте ещё раз' };
+
+  const r = await env.DB.prepare(
+    `INSERT INTO support_messages (user_id, from_staff, text, photo_id, doc_id, doc_name, created_at)
+     VALUES (?, 0, ?, ?, ?, ?, ?)`,
+  ).bind(user.id, text || null, photoId, item.doc_id || null, item.doc_name || null, now()).run();
+  await env.DB.prepare(
+    `INSERT INTO support_tickets (user_id, status, user_read, updated_at) VALUES (?, 'open', 0, ?)
+     ON CONFLICT(user_id) DO UPDATE SET status = 'open', updated_at = excluded.updated_at`,
+  ).bind(user.id, now()).run();
+  for (const [chat, mid] of links) {
+    await env.DB.prepare('INSERT OR REPLACE INTO support_links (chat_id, message_id, user_id) VALUES (?, ?, ?)').bind(chat, mid, user.id).run();
+  }
+  return { ok: true, id: r.meta.last_row_id };
+}
+
+// Ответ сотрудника → покупателю (в бота и в чат каталога)
+async function supportReply(env, agent, uid, item) {
+  const text = String(item.text || '').trim();
+  if (!text && !item.photo_id && !item.doc_id) return 'Пришлите текст, фото или файл.';
+  if (text.length > 3000) return 'Ответ — до 3000 символов.';
+  const customer = await env.DB.prepare('SELECT id, username, first_name FROM users WHERE id = ?').bind(uid).first();
+  if (!customer) return 'Покупатель не найден.';
+  await env.DB.prepare(
+    `INSERT INTO support_messages (user_id, from_staff, staff_id, text, photo_id, doc_id, doc_name, created_at)
+     VALUES (?, 1, ?, ?, ?, ?, ?, ?)`,
+  ).bind(uid, agent.id, text || null, item.photo_id || null, item.doc_id || null, item.doc_name || null, now()).run();
+  await env.DB.prepare(
+    `INSERT INTO support_tickets (user_id, status, user_read, updated_at) VALUES (?, 'answered', 0, ?)
+     ON CONFLICT(user_id) DO UPDATE SET status = 'answered', updated_at = excluded.updated_at`,
+  ).bind(uid, now()).run();
+  const media = item.photo_id || item.doc_id;
+  const r = await sendSupportItem(env, uid, item,
+    `💬 <b>Ответ поддержки</b>\n${LINE}\n${esc(clipText(text, media ? 900 : 3500))}`,
+    { inline_keyboard: [
+      [{ text: '💬 Открыть чат', web_app: { url: supportAppUrl(env) } }, btn('✍️ Ответить', 'sup:write')],
+    ] });
+  // Остальные сотрудники видят, что на обращение уже ответили
+  for (const a of await supportAgents(env)) {
+    if (a === String(agent.id)) continue;
+    await send(env, a, `↪️ <b>${esc(agent.first_name || 'Сотрудник')}</b> → ${userName(customer)}:\n${esc(clipText(text || '📎 вложение', 300))}`,
+      { disable_notification: true });
+  }
+  return r.ok ? `✅ Ответ отправлен ${userName(customer)}.`
+    : '⚠️ Ответ сохранён в чате поддержки в каталоге, но в бота не доставлен — покупатель остановил бота.';
+}
+
+async function supportClose(env, agent, uid) {
+  const r = await env.DB.prepare("UPDATE support_tickets SET status = 'closed', updated_at = ? WHERE user_id = ? AND status != 'closed'")
+    .bind(now(), uid).run();
+  if (!r.meta.changes) return 'Обращение уже закрыто.';
+  await send(env, uid, '✅ <b>Обращение в поддержку закрыто.</b>\n\nЕсли остались вопросы — просто напишите снова, мы на связи.',
+    { reply_markup: { inline_keyboard: supportButtons(env) } });
+  for (const a of await supportAgents(env)) {
+    if (a !== String(agent.id)) await send(env, a, `✅ Обращение <code>${uid}</code> закрыто (${esc(agent.first_name || 'сотрудник')}).`, { disable_notification: true });
+  }
+  return 'Обращение закрыто, покупатель уведомлён.';
+}
+
+async function supportHistory(env, chatId, uid) {
+  const customer = await env.DB.prepare('SELECT id, username, first_name FROM users WHERE id = ?').bind(uid).first();
+  const { results } = await env.DB.prepare(
+    'SELECT * FROM (SELECT * FROM support_messages WHERE user_id = ? ORDER BY id DESC LIMIT 15) ORDER BY id',
+  ).bind(uid).all();
+  const t = await env.DB.prepare('SELECT status FROM support_tickets WHERE user_id = ?').bind(uid).first();
+  const status = { open: '🔴 ждёт ответа', answered: '🟢 отвечено', closed: '⚪️ закрыто' }[t?.status] || '—';
+  const lines = results.map((m) => {
+    const time = new Date(m.created_at * 1000).toISOString().slice(5, 16).replace('T', ' ');
+    const att = m.photo_id ? '🖼 ' : m.doc_id ? `📎 ${esc(m.doc_name || 'файл')} ` : '';
+    return `${m.from_staff ? '🛟' : '👤'} <i>${time}</i> ${att}${esc(clipText(m.text || '', 400))}`;
+  });
+  return send(env, chatId,
+    `📜 <b>${userName(customer)}</b> · <code>${uid}</code>\nСтатус: ${status}\n${LINE}\n${lines.join('\n\n') || 'Сообщений нет.'}`.slice(0, 4000),
+    { reply_markup: { inline_keyboard: [[btn('✍️ Ответить', `sup_r:${uid}`), btn('✅ Закрыть', `sup_c:${uid}`)]] } });
+}
+
+async function showTickets(env, chatId) {
+  const { results } = await env.DB.prepare(
+    `SELECT t.user_id, t.status, t.updated_at, u.first_name, u.username,
+            (SELECT text FROM support_messages m WHERE m.user_id = t.user_id ORDER BY m.id DESC LIMIT 1) AS last
+     FROM support_tickets t LEFT JOIN users u ON u.id = t.user_id
+     WHERE t.status != 'closed' ORDER BY (t.status = 'open') DESC, t.updated_at DESC LIMIT 20`,
+  ).all();
+  if (!results.length) return send(env, chatId, '💬 <b>Обращения</b>\n\nОткрытых обращений нет 🎉');
+  const waiting = results.filter((t) => t.status === 'open').length;
+  const lines = results.map((t) =>
+    `${t.status === 'open' ? '🔴' : '🟢'} <b>${userName(t)}</b> · <code>${t.user_id}</code>\n    ${esc(clipText(t.last || '📎 вложение', 80))}`);
+  const kb = results.map((t) => [btn(`${t.status === 'open' ? '🔴' : '🟢'} ${t.first_name || t.user_id}`, `sup_h:${t.user_id}`)]);
+  return send(env, chatId,
+    `💬 <b>Обращения</b> · ждут ответа: <b>${waiting}</b>\n${LINE}\n${lines.join('\n')}\n\nНажмите, чтобы открыть переписку:`,
+    { reply_markup: { inline_keyboard: kb } });
+}
+
+// Сообщения сотрудников: ответ на уведомление, режим «Ответить», /tickets
+async function onStaffMessage(msg, text, env) {
+  const uid = msg.from.id;
+  const isCmd = text.startsWith('/');
+  const cmd = isCmd ? text.split(/\s+/)[0].toLowerCase().replace(/@.*$/, '') : '';
+  const replyTo = msg.reply_to_message?.message_id;
+  const state = isCmd && cmd !== '/cancel' ? null : await getState(env, uid);
+  if (cmd !== '/tickets' && !replyTo && state?.step !== 'sup_reply') return false;
+  if (!(await isAgent(env, uid))) return false;
+  const chatId = msg.chat.id;
+
+  if (cmd === '/tickets') return done(showTickets(env, chatId));
+  if (cmd === '/cancel') {
+    if (state?.step !== 'sup_reply') return false;
+    await clearState(env, uid);
+    return done(send(env, chatId, '✖️ Ответ отменён.'));
+  }
+  if (isCmd) return false;
+
+  let target = null;
+  if (replyTo) {
+    const link = await env.DB.prepare('SELECT user_id FROM support_links WHERE chat_id = ? AND message_id = ?').bind(chatId, replyTo).first();
+    target = link?.user_id ?? null;
+  }
+  if (!target && state?.step === 'sup_reply') target = state.data.uid;
+  if (!target) return false;
+  const item = {
+    text: msg.text || msg.caption || '',
+    photo_id: msg.photo?.length ? msg.photo[msg.photo.length - 1].file_id : null,
+    doc_id: msg.document?.file_id || null,
+    doc_name: msg.document?.file_name || null,
+  };
+  const result = await supportReply(env, msg.from, target, item);
+  if (state?.step === 'sup_reply' && result.startsWith('✅')) await clearState(env, uid);
+  return done(send(env, chatId, result));
+}
+
+// Покупатель пишет в поддержку прямо в боте (после кнопки «Написать здесь»)
+async function onSupportUserMessage(msg, env) {
+  // Ответ (свайпом) на сообщение поддержки тоже уходит в поддержку
+  const rt = msg.reply_to_message;
+  const isReply = rt?.from?.is_bot && /^💬 Ответ поддержки/.test(rt.text || rt.caption || '');
+  const state = isReply ? null : await getState(env, msg.from.id);
+  if (!isReply && state?.step !== 'sup_msg') return false;
+  const chatId = msg.chat.id;
+  const item = {
+    text: msg.text || msg.caption || '',
+    photo_id: msg.photo?.length ? msg.photo[msg.photo.length - 1].file_id : null,
+    doc_id: msg.document?.file_id || null,
+    doc_name: msg.document?.file_name || null,
+  };
+  if (!item.text && !item.photo_id && !item.doc_id) return done(send(env, chatId, 'Пришлите текст, скриншот или файл.'));
+  const r = await supportSubmit(env, msg.from, item);
+  if (!r.ok) return done(send(env, chatId, `⚠️ ${esc(r.error)}`));
+  if (state) await clearState(env, msg.from.id);
+  return done(send(env, chatId,
+    '✅ <b>Сообщение отправлено в поддержку.</b>\n\nОтвет придёт сюда. Вся переписка — в чате поддержки в каталоге.',
+    { reply_markup: { inline_keyboard: [[{ text: '💬 Открыть чат', web_app: { url: supportAppUrl(env) } }], [btn('🏠 Меню', 'home')]] } }));
+}
+
+async function supportPrompt(env, chatId, uid) {
+  await setState(env, uid, 'sup_msg');
+  return send(env, chatId,
+    `💬 <b>Поддержка</b>\n${LINE}\nОпишите вопрос или проблему одним сообщением — можно приложить скриншот или файл (например, лог сервера).\n\n` +
+    'Ответ придёт в этот чат.',
+    { reply_markup: { inline_keyboard: [[{ text: '💬 Открыть чат в каталоге', web_app: { url: supportAppUrl(env) } }], [btn('✖️ Отмена', 'sup:cancel')]] } });
+}
+
+async function onSupportCallback(q, env, data, chatId, msg) {
+  let m;
+  if (data === 'sup:write') {
+    await supportPrompt(env, chatId, q.from.id);
+    return undefined;
+  }
+  if (data === 'sup:cancel') {
+    const st = await getState(env, q.from.id);
+    if (st?.step === 'sup_msg') await clearState(env, q.from.id);
+    if (msg) await tg(env, 'editMessageText', { chat_id: chatId, message_id: msg.message_id, text: '✖️ Отменено.' });
+    return undefined;
+  }
+  if (!(await isAgent(env, q.from.id))) return undefined;
+  if ((m = /^sup_r:(\d+)$/.exec(data))) {
+    const customer = await env.DB.prepare('SELECT id, username, first_name FROM users WHERE id = ?').bind(Number(m[1])).first();
+    await setState(env, q.from.id, 'sup_reply', { uid: Number(m[1]) });
+    await send(env, chatId, `✍️ Напишите ответ для ${userName(customer)} — текст, фото или файл.\n/cancel — отмена`);
+    return undefined;
+  }
+  if ((m = /^sup_h:(\d+)$/.exec(data))) {
+    await supportHistory(env, chatId, Number(m[1]));
+    return undefined;
+  }
+  if ((m = /^sup_c:(\d+)$/.exec(data))) return supportClose(env, q.from, Number(m[1]));
+  return undefined;
+}
+
+// Админ: сотрудники поддержки
+async function onAdminStaffCommand(env, chatId, text) {
+  const settings = await getSettings(env);
+  const ids = String(settings.support_ids || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const save = (list) => setSetting(env, 'support_ids', [...new Set(list)].join(','));
+  let m;
+  if (/^\/staff\s+invite$/i.test(text)) {
+    if (!env.BOT_USERNAME) return send(env, chatId, 'Не задан BOT_USERNAME — ссылку собрать не получится.');
+    const token = hex(crypto.getRandomValues(new Uint8Array(12)));
+    await setSetting(env, 'support_invite', `${token}:${now() + 86400}`);
+    return send(env, chatId,
+      `🔗 <b>Приглашение в поддержку</b>\n${LINE}\nОтправьте эту ссылку сотруднику:\n` +
+      `<code>https://t.me/${env.BOT_USERNAME}?start=staff_${token}</code>\n\n` +
+      'Ссылка одноразовая и действует 24 часа. Сотрудник сможет только отвечать на обращения — продажи, плагины и настройки ему недоступны.');
+  }
+  if ((m = /^\/staff\s+(?:del|remove)\s+(\d+)$/i.exec(text))) {
+    if (!ids.includes(m[1])) return send(env, chatId, 'Такого сотрудника нет.');
+    await save(ids.filter((x) => x !== m[1]));
+    await tg(env, 'deleteMyCommands', { scope: { type: 'chat', chat_id: Number(m[1]) } });
+    await send(env, Number(m[1]), 'Доступ к обращениям поддержки отключён.');
+    return send(env, chatId, `✅ Сотрудник <code>${m[1]}</code> удалён.`);
+  }
+  if ((m = /^\/staff\s+add\s+(\d+)$/i.exec(text))) {
+    await save([...ids, m[1]]);
+    await setAgentCommands(env, m[1]);
+    return send(env, chatId, `✅ <code>${m[1]}</code> добавлен в поддержку. Он должен хотя бы раз написать боту /start, чтобы получать обращения.`);
+  }
+  const rows = ids.length
+    ? (await env.DB.prepare(`SELECT id, username, first_name FROM users WHERE id IN (${ids.map(() => '?').join(',')})`).bind(...ids.map(Number)).all()).results
+    : [];
+  const list = ids.map((id) => {
+    const u = rows.find((r) => String(r.id) === id);
+    return `• ${u ? userName(u) : 'не запускал бота'} · <code>${id}</code>`;
+  });
+  const open = await env.DB.prepare("SELECT COUNT(*) AS n FROM support_tickets WHERE status = 'open'").first();
+  return send(env, chatId,
+    `👥 <b>Поддержка</b>\n${LINE}\n` +
+    `Ждут ответа: <b>${open.n}</b> — /tickets\n\n` +
+    `<b>Сотрудники</b> (админы получают обращения всегда):\n${list.join('\n') || '• пока никого'}\n\n` +
+    '<code>/staff invite</code> — ссылка-приглашение для сотрудника\n' +
+    '<code>/staff add ID</code> · <code>/staff del ID</code>\n\n' +
+    'Покупатель видит в ответах только «Поддержка» — имена и контакты сотрудников не показываются.');
+}
+
+async function acceptStaffInvite(env, from, token) {
+  const settings = await getSettings(env);
+  const [saved, exp] = String(settings.support_invite || '').split(':');
+  if (!saved || !safeEqual(saved, token) || now() > Number(exp)) {
+    return send(env, from.id, 'Ссылка-приглашение недействительна или устарела. Попросите новую.');
+  }
+  await setSetting(env, 'support_invite', '');
+  const ids = String(settings.support_ids || '').split(',').map((x) => x.trim()).filter(Boolean);
+  await setSetting(env, 'support_ids', [...new Set([...ids, String(from.id)])].join(','));
+  await setAgentCommands(env, from.id);
+  for (const a of adminIds(env)) await send(env, a, `👥 ${userName(from)} · <code>${from.id}</code> теперь в поддержке.`);
+  return send(env, from.id,
+    `🛟 <b>Вы в команде поддержки!</b>\n${LINE}\n` +
+    'Обращения покупателей будут приходить сюда.\n\n' +
+    '• Чтобы ответить — ответьте на сообщение с обращением (свайп влево) или нажмите «✍️ Ответить»\n' +
+    '• Можно отправлять текст, фото и файлы\n' +
+    '• Покупатель видит только «Поддержка», без вашего имени\n' +
+    '• /tickets — все открытые обращения');
+}
+
+// ── API чата поддержки для мини-приложения ──
+async function supportSig(env, id) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(`supimg:${env.BOT_TOKEN}`), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hex(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(String(id)))).slice(0, 32);
+}
+
+async function appSupportGet(request, env) {
+  const user = await checkInitData(env, request.headers.get('X-Init-Data'));
+  if (!user) return Response.json({ ok: false, error: 'Откройте каталог из бота в Telegram' }, { status: 401 });
+  const after = Number(new URL(request.url).searchParams.get('after')) || 0;
+  const { results } = await env.DB.prepare(
+    'SELECT * FROM (SELECT * FROM support_messages WHERE user_id = ? AND id > ? ORDER BY id DESC LIMIT 100) ORDER BY id',
+  ).bind(user.id, after).all();
+  const messages = [];
+  for (const m of results) {
+    messages.push({
+      id: m.id, mine: !m.from_staff, text: m.text || '', at: m.created_at,
+      img: m.photo_id ? `/app/supimg/${m.id}?s=${await supportSig(env, m.id)}` : null,
+      file: m.doc_id ? m.doc_name || 'файл' : null,
+    });
+  }
+  const t = await env.DB.prepare('SELECT status FROM support_tickets WHERE user_id = ?').bind(user.id).first();
+  if (t && results.some((m) => m.from_staff)) {
+    await env.DB.prepare(
+      'UPDATE support_tickets SET user_read = (SELECT COALESCE(MAX(id), 0) FROM support_messages WHERE user_id = ? AND from_staff = 1) WHERE user_id = ?',
+    ).bind(user.id, user.id).run();
+  }
+  return Response.json({ ok: true, messages, status: t?.status || 'new' }, { headers: { 'cache-control': 'no-store' } });
+}
+
+async function appSupportPost(request, env) {
+  const fail = (error, status = 400) => Response.json({ ok: false, error }, { status });
+  let initData, text, photo;
+  try {
+    if ((request.headers.get('content-type') || '').includes('multipart/form-data')) {
+      const form = await request.formData();
+      initData = form.get('initData');
+      text = form.get('text');
+      photo = form.get('photo');
+    } else {
+      ({ initData, text } = await request.json());
+    }
+  } catch {
+    return fail('bad request');
+  }
+  const user = await checkInitData(env, initData);
+  if (!user) return fail('Откройте каталог из бота в Telegram', 401);
+  await saveUser(env, user);
+  const item = { text: typeof text === 'string' ? text : '' };
+  if (photo && typeof photo !== 'string') {
+    if (!/^image\/(jpeg|png|webp)$/.test(photo.type)) return fail('Можно прикрепить картинку JPG или PNG');
+    if (photo.size > SUPPORT_MAX_PHOTO) return fail('Картинка слишком большая (до 8 МБ)');
+    item.photoData = await photo.arrayBuffer();
+    item.photoType = photo.type;
+  }
+  const r = await supportSubmit(env, user, item);
+  return r.ok ? Response.json(r) : fail(r.error, 429);
+}
+
+async function appSupportImage(request, env, ctx, id, sig) {
+  if (!sig || !safeEqual(sig, await supportSig(env, id))) return new Response('forbidden', { status: 403 });
+  const cache = caches.default;
+  const hit = await cache.match(request);
+  if (hit) return hit;
+  const m = await env.DB.prepare('SELECT photo_id FROM support_messages WHERE id = ?').bind(id).first();
+  if (!m?.photo_id) return new Response('not found', { status: 404 });
+  const f = await tg(env, 'getFile', { file_id: m.photo_id });
+  if (!f.ok) return new Response('not found', { status: 404 });
+  const img = await fetch(`${env.TG_API || 'https://api.telegram.org'}/file/bot${env.BOT_TOKEN}/${f.result.file_path}`);
+  if (!img.ok) return new Response('not found', { status: 404 });
+  const res = new Response(img.body, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' } });
+  ctx?.waitUntil(cache.put(request, res.clone()));
+  return res;
 }

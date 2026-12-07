@@ -47,3 +47,31 @@ CREATE TABLE IF NOT EXISTS broadcasts (id INTEGER PRIMARY KEY AUTOINCREMENT, adm
    ALTER TABLE products ADD COLUMN category TEXT NOT NULL DEFAULT 'other';
    и две таблицы выше: settings, kaspi_payments
    (если kaspi_payments уже создана: ALTER TABLE kaspi_payments ADD COLUMN order_id INTEGER;) */
+
+-- Техподдержка: переписка покупателя с сотрудниками
+CREATE TABLE IF NOT EXISTS support_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  from_staff INTEGER NOT NULL DEFAULT 0,
+  staff_id INTEGER,
+  text TEXT,
+  photo_id TEXT,
+  doc_id TEXT,
+  doc_name TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_support_user ON support_messages (user_id, id);
+-- status: open (ждёт ответа) / answered / closed; user_read — последний прочитанный ответ
+CREATE TABLE IF NOT EXISTS support_tickets (
+  user_id INTEGER PRIMARY KEY,
+  status TEXT NOT NULL DEFAULT 'open',
+  user_read INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+-- какое уведомление у какого сотрудника относится к какому покупателю (для ответа реплаем)
+CREATE TABLE IF NOT EXISTS support_links (
+  chat_id INTEGER NOT NULL,
+  message_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  PRIMARY KEY (chat_id, message_id)
+);

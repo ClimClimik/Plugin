@@ -54,7 +54,8 @@ const mock = http.createServer((req, res) => {
     const method = req.url.split('/').pop();
     let params;
     try { params = JSON.parse(body || '{}'); } catch { params = { raw: body }; }
-    calls.push({ method, params });
+    const entry = { method, params };
+    calls.push(entry);
     res.setHeader('content-type', 'application/json');
     // Пользователь 3004 заблокировал бота
     if (method === 'copyMessage' && params.chat_id == 3004) {
@@ -73,6 +74,7 @@ const mock = http.createServer((req, res) => {
       const m = /\/(\w+)\.jpg/.exec(media);
       result.photo = [{ file_id: 'small' }, { file_id: m ? `TG_${m[1]}` : media }];
     }
+    entry.result = result;
     res.end(JSON.stringify({ ok: true, result }));
   });
 });
@@ -350,7 +352,7 @@ try {
     assert.match(s.caption, /правки 7 дней/);
     assert.doesNotMatch(s.caption, /отзыв/i);
     assert.ok(visible(s.caption) <= 1024, `caption too long: ${visible(s.caption)}`);
-    assert.ok(s.data.includes('https://t.me/support_test'));
+    assert.ok(s.data.some((d) => /\/app\?support=1$/.test(d)));
     await text(BUYER, '/about');
     assert.match(screen().caption, /О магазине/);
   });
@@ -358,7 +360,7 @@ try {
   await step('help and terms screens', async () => {
     await click(BUYER, 'help');
     assert.match(screen().caption, /Как купить плагин/);
-    assert.ok(screen().data.includes('https://t.me/support_test'));
+    assert.ok(screen().data.includes('sup:write'));
     await click(BUYER, 'terms');
     assert.match(screen().caption, /Условия продажи/);
     await text(BUYER, '/paysupport');
@@ -939,6 +941,145 @@ try {
     assert.equal((await catalog()).products.find((p) => p.id === 1).category, 'minigames');
     await click(BUYER, 'p:1:all:0');
     assert.match(screen().caption, /🎮 Мини-игры/);
+  });
+
+  // ── техподдержка ──
+  const supGet = async (init) => {
+    calls = [];
+    const r = await fetch(`${APP}/api/support`, { headers: init ? { 'X-Init-Data': init } : {} });
+    return { status: r.status, ...(await r.json()) };
+  };
+  const supPost = async (body) => {
+    calls = [];
+    const r = await fetch(`${APP}/api/support`, body instanceof FormData ? { method: 'POST', body }
+      : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: r.status, ...(await r.json()) };
+  };
+  const toChat = (id) => calls.filter((c) => c.params.chat_id == id || new RegExp(`name="chat_id"\\r\\n\\r\\n${id}\\r\\n`).test(c.params.raw || ''));
+  const textTo = (id) => toChat(id).map((c) => c.params.text || c.params.caption || c.params.raw || '').join('\n---\n');
+
+  await step('support: mini app chat reaches admin, reply by swipe comes back', async () => {
+    assert.equal((await supGet()).status, 401);
+    let g = await supGet(initData(user(FAN)));
+    assert.deepEqual(g.messages, []);
+    assert.equal(g.status, 'new');
+    const r = await supPost({ initData: initData(user(FAN)), text: 'Не запускается <плагин>' });
+    assert.equal(r.ok, true);
+    const note = toChat(ADMIN).find((c) => c.method === 'sendMessage');
+    assert.match(note.params.text, /Новое обращение/);
+    assert.match(note.params.text, /Не запускается &lt;плагин&gt;/);
+    assert.match(note.params.text, /покупок: 1/);
+    assert.deepEqual(note.params.reply_markup.inline_keyboard.flat().map((b) => b.callback_data), [`sup_r:${FAN}`, `sup_h:${FAN}`, `sup_c:${FAN}`]);
+    // админ отвечает свайпом на уведомление
+    await update({ message: { message_id: 5, from: user(ADMIN), chat: { id: ADMIN, type: 'private' }, text: 'Пришлите лог сервера',
+      reply_to_message: { message_id: note.result.message_id, from: { id: 1, is_bot: true }, text: 'x' } } });
+    const ans = toChat(FAN).find((c) => c.method === 'sendMessage').params;
+    assert.match(ans.text, /^💬 <b>Ответ поддержки<\/b>/);
+    assert.match(ans.text, /Пришлите лог сервера/);
+    assert.doesNotMatch(ans.text, /Admin|vashenkow|support_test/); // имя сотрудника не видно
+    assert.match(textTo(ADMIN), /✅ Ответ отправлен/);
+    assert.equal((await catalog(initData(user(FAN)))).support_unread, 1);
+    g = await supGet(initData(user(FAN)));
+    assert.deepEqual(g.messages.map((m) => [m.mine, m.text]), [[true, 'Не запускается <плагин>'], [false, 'Пришлите лог сервера']]);
+    assert.equal(g.status, 'answered');
+    assert.equal((await catalog(initData(user(FAN)))).support_unread, 0);
+    assert.equal((await supGet(initData(user(FAN)) )).messages.length, 2);
+    const after = await fetch(`${APP}/api/support?after=${g.messages[1].id}`, { headers: { 'X-Init-Data': initData(user(FAN)) } }).then((x) => x.json());
+    assert.deepEqual(after.messages, []);
+  });
+
+  await step('support: photo from mini app, signed image link', async () => {
+    const form = new FormData();
+    form.append('initData', initData(user(FAN)));
+    form.append('text', 'Вот скрин ошибки');
+    form.append('photo', new Blob([Buffer.from([0xff, 0xd8, 0xff, 1, 2])], { type: 'image/jpeg' }), 'a.jpg');
+    const r = await supPost(form);
+    assert.equal(r.ok, true);
+    const up = calls.find((c) => c.method === 'sendPhoto' && c.params.raw);
+    assert.match(up.params.raw, /Сообщение в поддержку/);
+    assert.match(up.params.raw, /Вот скрин ошибки/);
+    assert.match(up.params.raw, /sup_r:4005/);
+    const g = await supGet(initData(user(FAN)));
+    const last = g.messages.at(-1);
+    assert.match(last.img, /^\/app\/supimg\/\d+\?s=[0-9a-f]{32}$/);
+    const img = await fetch(`http://127.0.0.1:${BOT_PORT}${last.img}`);
+    assert.equal(img.status, 200);
+    assert.match(call('getFile').params.file_id, /^UPPHOTO_/);
+    assert.equal((await fetch(`http://127.0.0.1:${BOT_PORT}${last.img.replace(/s=./, 's=0')}`)).status, 403);
+    assert.equal((await fetch(`http://127.0.0.1:${BOT_PORT}/app/supimg/${last.id}`)).status, 403);
+    const bad = new FormData();
+    bad.append('initData', initData(user(FAN)));
+    bad.append('photo', new Blob(['hi'], { type: 'text/plain' }), 'a.txt');
+    assert.equal((await supPost(bad)).ok, false);
+    const forged = await supPost({ initData: initData(user(FAN), { token: '1:X' }), text: 'hi' });
+    assert.equal(forged.status, 401);
+  });
+
+  await step('support: help screen uses support chat instead of a personal contact', async () => {
+    await click(BUYER, 'help');
+    const s = screen();
+    assert.ok(s.data.some((d) => /\/app\?support=1$/.test(d)));
+    assert.ok(s.data.includes('sup:write'));
+    assert.doesNotMatch(s.caption, /support_test/);
+    await click(BUYER, 'about');
+    assert.doesNotMatch(screen().caption, /support_test/);
+    assert.ok(screen().data.some((d) => /\/app\?support=1$/.test(d)));
+  });
+
+  let staffToken;
+  await step('support: staff invite link adds an agent', async () => {
+    await text(ADMIN, '/staff invite');
+    staffToken = /start=staff_([a-f0-9]+)/.exec(texts())[1];
+    await text(3003, `/start staff_${staffToken}`);
+    assert.match(textTo(3003), /Вы в команде поддержки/);
+    assert.deepEqual(call('setMyCommands').params.scope, { type: 'chat', chat_id: 3003 });
+    assert.match(textTo(ADMIN), /теперь в поддержке/);
+    await text(3004, `/start staff_${staffToken}`);
+    assert.match(textTo(3004), /недействительна/);
+    await text(ADMIN, '/staff');
+    assert.match(texts(), /<code>3003<\/code>/);
+  });
+
+  await step('support: buyer writes in chat, agent answers by button, buyer swipe-replies, close', async () => {
+    await click(BUYER, 'sup:write', { photo: false });
+    assert.match(texts(), /Опишите вопрос/);
+    await text(BUYER, 'Где мой файл?');
+    assert.match(textTo(BUYER), /отправлено в поддержку/);
+    assert.match(textTo(ADMIN), /Новое обращение[\s\S]*Где мой файл/);
+    assert.match(textTo(3003), /Где мой файл/);
+    await text(BUYER, 'приват'); // состояние сброшено — снова поиск
+    assert.match(screen().caption, /Поиск/);
+    await click(3004, `sup_r:${BUYER}`, { photo: false }); // не сотрудник
+    assert.ok(!call('sendMessage'));
+    await click(3003, `sup_r:${BUYER}`, { photo: false });
+    assert.match(texts(), /Напишите ответ для Steve/);
+    await text(3003, 'Файл в «Мои покупки»');
+    assert.match(textTo(BUYER), /Ответ поддержки[\s\S]*Мои покупки/);
+    assert.match(textTo(ADMIN), /↪️ <b>Steve<\/b> → Steve/);
+    assert.match(textTo(3003), /✅ Ответ отправлен/);
+    await text(3003, 'просто текст'); // режим ответа закончился
+    assert.ok(!toChat(BUYER).length);
+    await update({ message: { message_id: 6, from: user(BUYER), chat: { id: BUYER, type: 'private' }, text: 'Спасибо, нашёл',
+      reply_to_message: { message_id: 99, from: { id: 1, is_bot: true }, text: '💬 Ответ поддержки\n━━━\nФайл в «Мои покупки»' } } });
+    assert.match(textTo(ADMIN), /Сообщение в поддержку[\s\S]*Спасибо, нашёл/);
+    await text(3003, '/tickets');
+    assert.match(texts(), /🔴 <b>Steve \(@steve\)<\/b> · <code>2002<\/code>/);
+    await click(3003, `sup_h:${BUYER}`, { photo: false });
+    assert.match(texts(), /Где мой файл[\s\S]*Мои покупки[\s\S]*Спасибо, нашёл/);
+    await click(3003, `sup_c:${BUYER}`, { photo: false });
+    assert.match(textTo(BUYER), /Обращение в поддержку закрыто/);
+    assert.match(call('answerCallbackQuery').params.text, /закрыто/);
+    await text(3003, '/tickets');
+    assert.doesNotMatch(texts(), /2002/);
+    assert.match(texts(), /4005/);
+  });
+
+  await step('support: admin removes agent', async () => {
+    await text(ADMIN, '/staff del 3003');
+    assert.match(texts(), /удалён/);
+    assert.deepEqual(call('deleteMyCommands').params.scope, { type: 'chat', chat_id: 3003 });
+    await text(3003, '/tickets');
+    assert.doesNotMatch(texts(), /Обращения/);
   });
 
   await step('security: old setup link is gone, webhook synced automatically', async () => {
