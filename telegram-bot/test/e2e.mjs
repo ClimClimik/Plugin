@@ -398,6 +398,20 @@ try {
     await click(BUYER, 'kp:1');
     await click(BUYER, 'kp:cancel');
     assert.ok(call('deleteMessage'));
+    await text(ADMIN, '/kaspi mode card'); assert.match(texts(), /не указана карта/);
+    await text(ADMIN, '/kaspi card 1234'); assert.match(texts(), /16 цифр/);
+    await text(ADMIN, '/kaspi card 4400 4300 0000 0001'); assert.match(texts(), /🟢 включена/); assert.match(texts(), /4400 •••• •••• 0001/);
+    await text(ADMIN, '/kaspi rate 8'); assert.match(texts(), /2 000 ₸ ≈ 250 ⭐/);
+    await click(BUYER, 'kp:1');
+    const card = call('sendMessage').params;
+    assert.match(card.text, /<code>4400 4300 0000 0001<\/code>/);
+    assert.match(card.text, /1 500 ₸/);
+    await update({ message: { message_id: 1, from: user(BUYER), chat: { id: BUYER, type: 'private' },
+      document: { file_id: 'RECEIPT_PDF', file_name: 'check.pdf' } } });
+    assert.equal(calls.find((c) => c.method === 'sendDocument' && c.params.chat_id == ADMIN).params.document, 'RECEIPT_PDF');
+    await text(ADMIN, '/kaspi no 3');
+    await text(ADMIN, '/kaspi mode qr');
+    await text(ADMIN, '/kaspi rate 10');
     await text(ADMIN, '/kaspi off');
     await click(BUYER, 'p:1:all:0');
     assert.ok(!screen().data.includes('kp:1'));

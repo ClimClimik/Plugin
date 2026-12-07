@@ -174,6 +174,8 @@ const isNew = (p) => now() - p.created_at < NEW_DAYS * 86400;
 const productImage = (env, p) => p.photo_id || image(env, PLATFORMS[p.platform].img);
 const mediaKey = (name) => `${name}:v${ASSET_VERSION}`;
 
+const fmtCard = (d) => d.replace(/(\d{4})(?=\d)/g, '$1 ');
+const maskCard = (d) => `${d.slice(0, 4)} •••• •••• ${d.slice(-4)}`;
 const fmtKzt = (n) => `${String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} ₸`;
 
 // ───── Настройки магазина (таблица settings) ─────
@@ -188,10 +190,13 @@ const setSetting = (env, key, value) => (value === null
 // Оплата Kaspi: режим qr — покупатель платит по QR и присылает чек;
 // режим invoice — покупатель оставляет номер, админ выставляет счёт в Kaspi Pay.
 function kaspiConfig(s) {
-  const mode = s.kaspi_mode === 'invoice' ? 'invoice' : 'qr';
+  const mode = ['invoice', 'card'].includes(s.kaspi_mode) ? s.kaspi_mode : 'qr';
   const rate = Number(s.kaspi_rate) || 0;
-  const ready = mode === 'invoice' || !!s.kaspi_qr;
-  return { on: s.kaspi_on === '1' && ready, enabled: s.kaspi_on === '1', ready, mode, rate, qr: s.kaspi_qr || '', note: s.kaspi_note || '' };
+  const ready = mode === 'invoice' || (mode === 'qr' ? !!s.kaspi_qr : !!s.kaspi_card);
+  return {
+    on: s.kaspi_on === '1' && ready, enabled: s.kaspi_on === '1', ready, mode, rate,
+    qr: s.kaspi_qr || '', card: s.kaspi_card || '', note: s.kaspi_note || '',
+  };
 }
 // Цена в тенге: своя у плагина или по курсу (звёзды × курс, округление вверх до 10 ₸). 0 — Kaspi недоступен.
 function kztPrice(p, k) {
@@ -1362,6 +1367,16 @@ async function kaspiPrompt(env, chatId, from, k, data, item) {
     return undefined;
   }
   await setState(env, from.id, 'kp_receipt', data);
+  if (k.mode === 'card') {
+    await send(env, chatId,
+      head +
+      `1️⃣ Переведите ровно <b>${fmtKzt(amount)}</b> на карту Kaspi Gold:\n<code>${fmtCard(k.card)}</code>\n` +
+      '<i>(нажмите на номер, чтобы скопировать)</i>\n' +
+      '2️⃣ Пришлите сюда <b>скриншот или PDF чека</b>\n\n' + note +
+      `⏱ ${after}`,
+      { reply_markup: { inline_keyboard: [KASPI_CANCEL_ROW] } });
+    return undefined;
+  }
   await tg(env, 'sendPhoto', {
     chat_id: chatId, photo: k.qr, parse_mode: 'HTML',
     caption: head +
@@ -1505,7 +1520,9 @@ async function onAdminKaspiCommand(env, chatId, uid, text) {
   if (cmd === 'on' || cmd === 'off') {
     await setSetting(env, 'kaspi_on', cmd === 'on' ? '1' : '0');
   } else if (cmd === 'mode') {
-    if (!['qr', 'invoice'].includes(arg)) return say('Режим: <code>/kaspi mode qr</code> или <code>/kaspi mode invoice</code>');
+    if (!['card', 'qr', 'invoice'].includes(arg)) {
+      return say('Режим: <code>/kaspi mode card</code>, <code>/kaspi mode qr</code> или <code>/kaspi mode invoice</code>');
+    }
     await setSetting(env, 'kaspi_mode', arg);
   } else if (cmd === 'rate') {
     if (!/^\d+(\.\d+)?$/.test(arg)) return say('Курс — сколько тенге за 1 ⭐, например: <code>/kaspi rate 10</code> (0 — выключить)');
@@ -1513,6 +1530,15 @@ async function onAdminKaspiCommand(env, chatId, uid, text) {
   } else if (cmd === 'note') {
     if (!arg) return say('Пример: <code>/kaspi note Оплата проверяется с 10:00 до 23:00</code> · удалить: <code>/kaspi note -</code>');
     await setSetting(env, 'kaspi_note', arg === '-' ? null : arg.slice(0, 300));
+  } else if (cmd === 'card') {
+    const digits = arg.replace(/\D/g, '');
+    if (arg === '-') {
+      await setSetting(env, 'kaspi_card', null);
+    } else if (digits.length !== 16) {
+      return say('Номер карты — 16 цифр: <code>/kaspi card 4400 0000 0000 0000</code> · удалить: <code>/kaspi card -</code>');
+    } else {
+      await setSetting(env, 'kaspi_card', digits);
+    }
   } else if (cmd === 'qr') {
     await setState(env, uid, 'kaspi_qr');
     return say('Пришлите картинку QR-кода для оплаты (как фото). Обрежьте её так, чтобы на ней не было вашего номера.\n«-» — удалить QR, /cancel — отмена.');
@@ -1535,17 +1561,22 @@ async function onAdminKaspiCommand(env, chatId, uid, text) {
   const k = kaspiConfig(await getSettings(env));
   const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM kaspi_payments WHERE status = 'review'").first();
   const status = !k.enabled ? '🔴 выключена'
-    : k.ready ? '🟢 включена' : '🟡 включена, но нет QR-кода — загрузите: /kaspi qr';
+    : k.ready ? '🟢 включена'
+      : k.mode === 'card' ? '🟡 включена, но не указана карта: /kaspi card номер' : '🟡 включена, но нет QR-кода: /kaspi qr';
   return say(
     `💳 <b>Оплата Kaspi</b>\n${LINE}\n` +
     `Статус: ${status}\n` +
-    `Режим: ${k.mode === 'qr' ? '🔳 QR-код + чек от покупателя' : '🧾 счёт в Kaspi Pay на номер покупателя'}\n` +
-    `Курс: ${k.rate ? `1 ⭐ = ${k.rate} ₸` : 'не задан — цены только через <code>/set ID kzt</code>'}\n` +
-    `QR-код: ${k.qr ? 'загружен' : 'нет'}\n` +
+    `Режим: ${{ card: '💳 перевод на карту + чек', qr: '🔳 QR-код + чек', invoice: '🧾 счёт в Kaspi Pay на номер покупателя' }[k.mode]}\n` +
+    `Курс: ${k.rate ? `1 ⭐ = ${k.rate} ₸ (100 ⭐ → ${fmtKzt(Math.ceil((100 * k.rate) / 10) * 10)}, ` +
+      `2 000 ₸ ≈ ${Math.round(2000 / k.rate)} ⭐)` : 'не задан — цены только через <code>/set ID kzt</code>'}\n` +
+    (k.mode === 'card' ? `Карта: ${k.card ? maskCard(k.card) : 'не указана — /kaspi card номер'}\n` : '') +
+    (k.mode === 'qr' ? `QR-код: ${k.qr ? 'загружен' : 'нет'}\n` : '') +
     (k.note ? `Подсказка: ${esc(k.note)}\n` : '') +
     `На проверке: <b>${n}</b>${n ? ' — /kaspi list' : ''}\n\n` +
     '<b>Настройка</b>\n' +
     '/kaspi on · /kaspi off — включить / выключить\n' +
+    '/kaspi mode card — перевод на вашу карту + чек\n' +
+    '/kaspi card номер — карта для переводов\n' +
     '/kaspi mode qr — покупатель платит по QR и шлёт чек\n' +
     '/kaspi mode invoice — вы выставляете счёт в Kaspi Pay (нужен ИП)\n' +
     '/kaspi rate 10 — курс: тенге за 1 ⭐\n' +
