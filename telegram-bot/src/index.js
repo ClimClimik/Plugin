@@ -11,9 +11,10 @@ import bedrockJpg from '../public/bedrock.jpg';
 import avatarJpg from '../public/avatar.jpg';
 
 import orderJpg from '../public/order.jpg';
+import aboutJpg from '../public/about.jpg';
 import { PM5_PLUGINS } from './catalog-pm5.js';
 
-const IMAGES = { banner: bannerJpg, pe: peJpg, bedrock: bedrockJpg, avatar: avatarJpg, order: orderJpg };
+const IMAGES = { banner: bannerJpg, pe: peJpg, bedrock: bedrockJpg, avatar: avatarJpg, order: orderJpg, about: aboutJpg };
 const ASSET_VERSION = 1; // увеличьте после замены картинок в public/, чтобы Telegram их перекачал
 const PAGE_SIZE = 8;
 const MAX_PRICE = 100000;
@@ -49,6 +50,7 @@ const USER_COMMANDS = [
   { command: 'my', description: '📦 Мои покупки' },
   { command: 'order', description: '🛠 Плагин на заказ' },
   { command: 'paysupport', description: '🆘 Помощь и поддержка' },
+  { command: 'about', description: 'ℹ️ О магазине' },
   { command: 'terms', description: '📄 Условия продажи' },
 ];
 const ADMIN_COMMANDS = [
@@ -66,6 +68,7 @@ const ADMIN_COMMANDS = [
 const BOT_DESCRIPTION =
   '⛏ Магазин плагинов для серверов Minecraft Pocket Edition и Bedrock Edition.\n\n' +
   '🧩 Плагины для PocketMine-MP и аддоны Bedrock\n' +
+  '👨‍💻 Пишут опытные разработчики серверов\n' +
   '⚡ Файл приходит сразу после оплаты\n' +
   '⭐ Оплата Telegram Stars прямо в чате\n' +
   '♻️ Обновления купленных плагинов — бесплатно\n' +
@@ -346,6 +349,7 @@ async function onMessage(msg, env) {
   if (cmd === '/my' || legacy === 'my') return showMyPurchases(env, chatId, null, from.id);
   if (cmd === '/paysupport' || cmd === '/support' || cmd === '/help' || legacy === 'help') return showHelp(env, chatId, null);
   if (cmd === '/terms') return showTerms(env, chatId, null);
+  if (cmd === '/about') return showAbout(env, chatId, null);
   if (cmd === '/order') return showOrderInfo(env, chatId, null);
   return showHome(env, chatId, null, from);
 }
@@ -377,6 +381,8 @@ async function onCallback(q, env) {
     await showMyPurchases(env, chatId, msg, q.from.id);
   } else if (data === 'help') {
     await showHelp(env, chatId, msg);
+  } else if (data === 'about') {
+    await showAbout(env, chatId, msg);
   } else if (data === 'terms') {
     await showTerms(env, chatId, msg);
   } else if ((m = /^buy:(\d+)$/.exec(data))) {
@@ -416,7 +422,8 @@ async function showHome(env, chatId, msg, from) {
     [btn('📱 Pocket Edition', 'cat:pe:0'), btn('🧱 Bedrock Edition', 'cat:bedrock:0')],
     [btn('🧩 Все плагины', 'cat:all:0')],
     [btn('🛠 Плагин на заказ', 'order')],
-    [btn('📦 Мои покупки', 'my'), btn('🆘 Помощь', 'help')],
+    [btn('📦 Мои покупки', 'my'), btn('ℹ️ О нас', 'about')],
+    [btn('🆘 Помощь', 'help')],
   ]);
 }
 
@@ -547,6 +554,33 @@ async function showHelp(env, chatId, msg) {
   kb.push([btn('📄 Условия продажи', 'terms')]);
   kb.push([btn('🏠 Меню', 'home')]);
   return render(env, chatId, msg, image(env, 'banner'), caption, kb);
+}
+
+async function showAbout(env, chatId, msg) {
+  const settings = await getSettings(env);
+  const cpay = cryptoConfig(settings, env);
+  const kaspi = kaspiConfig(settings);
+  const pay = ['Telegram Stars', cpay.on && '@CryptoBot', kaspi.on && 'Kaspi'].filter(Boolean).join(', ');
+  const caption =
+    `ℹ️ <b>О магазине</b>\n${LINE}\n` +
+    `<b>${esc(shopName(env))}</b> — плагины для серверов Minecraft PE и Bedrock Edition.\n\n` +
+    '👨‍💻 <b>Кто пишет плагины</b>\n' +
+    'Над плагинами работает команда опытных разработчиков, за плечами которых много проектов ' +
+    'для серверов Minecraft. Мы знаем, что важно владельцам серверов: ' +
+    'стабильность, понятные настройки и отсутствие лагов.\n\n' +
+    '🤝 <b>Почему нам можно доверять</b>\n' +
+    '⚡ Файл приходит автоматически сразу после оплаты\n' +
+    `💳 Оплата через ${esc(pay)}\n` +
+    '↩️ Плагин не заработал и мы не смогли помочь — вернём деньги\n' +
+    '♻️ Обновления купленных плагинов — бесплатно и навсегда\n' +
+    '⚙️ Всё настраивается в config.yml, всё на русском\n' +
+    `💬 Живая поддержка: ${esc(support(env))} — поможем установить и настроить\n\n` +
+    '🛠 Нужен свой плагин? Напишем под ваш сервер.';
+  const kb = [[btn('🛒 Каталог', 'cat:all:0'), btn('🛠 Плагин на заказ', 'order')]];
+  const contact = support(env);
+  if (/^@\w{4,}$/.test(contact)) kb.push([{ text: '✍️ Написать нам', url: `https://t.me/${contact.slice(1)}` }]);
+  kb.push([btn('📄 Условия', 'terms'), btn('🏠 Меню', 'home')]);
+  return render(env, chatId, msg, image(env, 'about'), caption, kb);
 }
 
 async function showTerms(env, chatId, msg) {

@@ -134,7 +134,7 @@ try {
   });
 
   await step('images are served as static assets', async () => {
-    for (const name of ['banner', 'pe', 'bedrock', 'avatar', 'order']) {
+    for (const name of ['banner', 'pe', 'bedrock', 'avatar', 'order', 'about']) {
       const r = await fetch(`http://127.0.0.1:${BOT_PORT}/${name}.jpg?v=1`);
       assert.equal(r.status, 200, name);
       assert.match(r.headers.get('content-type'), /image\/jpeg/);
@@ -318,6 +318,21 @@ try {
     await click(BUYER, 'cat:all:0');
     assert.match(screen().caption, /пусто/);
     await text(ADMIN, '/show 1');
+  });
+
+  await step('about screen builds trust, no reviews', async () => {
+    await click(BUYER, 'home');
+    assert.ok(screen().data.includes('about'));
+    await click(BUYER, 'about');
+    const s = screen();
+    assert.ok(isImg(s.photo, 'about'));
+    assert.match(s.caption, /опытных разработчиков/);
+    assert.match(s.caption, /вернём деньги/);
+    assert.doesNotMatch(s.caption, /отзыв/i);
+    assert.ok(visible(s.caption) <= 1024, `caption too long: ${visible(s.caption)}`);
+    assert.ok(s.data.includes('https://t.me/support_test'));
+    await text(BUYER, '/about');
+    assert.match(screen().caption, /О магазине/);
   });
 
   await step('help and terms screens', async () => {
