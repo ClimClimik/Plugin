@@ -514,7 +514,6 @@ async function onCallback(q, env) {
 // ───────────────────────────── Экраны ─────────────────────────────
 
 async function showHome(env, chatId, msg, from) {
-  const { n } = await env.DB.prepare('SELECT COUNT(*) AS n FROM products WHERE active = 1').first();
   const settings = await getSettings(env);
   const kaspi = kaspiConfig(settings);
   const cpay = cryptoConfig(settings, env);
@@ -526,7 +525,6 @@ async function showHome(env, chatId, msg, from) {
     '⚡ Файл приходит сразу после оплаты\n' +
     (methods.length > 1 ? `💳 Оплата: ${methods.join(', ')}\n` : '⭐ Оплата Telegram Stars прямо в чате\n') +
     '♻️ Обновления купленных плагинов — бесплатно\n\n' +
-    `🧩 В каталоге: <b>${n}</b> ${plural(n, 'плагин', 'плагина', 'плагинов')}\n\n` +
     '🔎 В каталоге — поиск, категории и фильтры PE / Bedrock 👇';
   return render(env, chatId, msg, image(env, 'banner'), caption, [
     [appButton(env, '🛒 Открыть каталог')],

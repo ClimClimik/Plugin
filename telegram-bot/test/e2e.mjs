@@ -165,7 +165,7 @@ try {
     assert.equal(s.method, 'sendPhoto');
     assert.match(s.photo, /\/banner\.jpg\?v=\d+$/); // первый показ — по ссылке
     assert.match(s.caption, /Привет, <b>Steve<\/b>/);
-    assert.match(s.caption, /В каталоге: <b>0<\/b> плагинов/);
+    assert.doesNotMatch(s.caption, /В каталоге: <b>/);
     assert.match(s.data[0], /\/app$/); // главная кнопка — каталог-приложение
     assert.equal(s.kb[0][0].text, '🛒 Открыть каталог');
     assert.ok(!s.data.some((d) => /^cat:/.test(d))); // старых разделов в меню нет
