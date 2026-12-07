@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, username TEXT, first_n
 CREATE TABLE IF NOT EXISTS admin_state (user_id INTEGER PRIMARY KEY, step TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}');
 
 /* Плагины на заказ */
-CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, username TEXT, core TEXT NOT NULL, version TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, description TEXT NOT NULL, budget TEXT NOT NULL, deadline TEXT NOT NULL, attachment TEXT, attachment_type TEXT, status TEXT NOT NULL DEFAULT 'new', price INTEGER, charge_id TEXT, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, username TEXT, core TEXT NOT NULL, version TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, description TEXT NOT NULL, budget TEXT NOT NULL, deadline TEXT NOT NULL, attachment TEXT, attachment_type TEXT, status TEXT NOT NULL DEFAULT 'new', price INTEGER, price_kzt INTEGER, charge_id TEXT, created_at INTEGER NOT NULL);
 
 CREATE INDEX IF NOT EXISTS idx_orders_user ON orders (user_id);
 
@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS media (key TEXT PRIMARY KEY, file_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 /* Оплаты через Kaspi: проверяются админом вручную */
-CREATE TABLE IF NOT EXISTS kaspi_payments (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, username TEXT, product_id INTEGER NOT NULL, amount INTEGER NOT NULL, phone TEXT, receipt TEXT, receipt_type TEXT, status TEXT NOT NULL DEFAULT 'review', created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS kaspi_payments (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, username TEXT, product_id INTEGER NOT NULL, order_id INTEGER, amount INTEGER NOT NULL, phone TEXT, receipt TEXT, receipt_type TEXT, status TEXT NOT NULL DEFAULT 'review', created_at INTEGER NOT NULL);
 
 CREATE INDEX IF NOT EXISTS idx_kaspi_user ON kaspi_payments (user_id, product_id);
 
@@ -35,4 +35,6 @@ CREATE INDEX IF NOT EXISTS idx_kaspi_user ON kaspi_payments (user_id, product_id
    ALTER TABLE products ADD COLUMN price_kzt INTEGER;
    ALTER TABLE purchases ADD COLUMN method TEXT NOT NULL DEFAULT 'stars';
    ALTER TABLE purchases ADD COLUMN amount_kzt INTEGER NOT NULL DEFAULT 0;
-   и две таблицы выше: settings, kaspi_payments */
+   ALTER TABLE orders ADD COLUMN price_kzt INTEGER;
+   и две таблицы выше: settings, kaspi_payments
+   (если kaspi_payments уже создана: ALTER TABLE kaspi_payments ADD COLUMN order_id INTEGER;) */

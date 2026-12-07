@@ -497,6 +497,51 @@ try {
     assert.deepEqual(call('refundStarPayment').params, { user_id: BUYER, telegram_payment_charge_id: 'ORDER_CHARGE' });
   });
 
+  await step('custom order: pay via Kaspi', async () => {
+    await click(BUYER, 'ord:new');
+    await click(BUYER, 'ord:core:pm5', { photo: false });
+    await click(BUYER, 'ord:ver:skip', { photo: false });
+    await text(BUYER, 'Таймер рестарта');
+    await text(BUYER, 'Нужен таймер рестарта сервера с предупреждениями в чат.');
+    await click(BUYER, 'ord:bud:b1', { photo: false });
+    await click(BUYER, 'ord:dl:d1', { photo: false });
+    await click(BUYER, 'ord:send', { photo: false });
+    assert.match(texts(), /Заявка #2 отправлена/);
+    await text(ADMIN, '/kaspi on');
+    await text(ADMIN, '/invoice 2 100');
+    let m = calls.find((c) => c.params.chat_id == BUYER && /Цена заказа #2/.test(c.params.text)).params;
+    assert.match(m.text, /1 000 ₸<\/b> через Kaspi/);
+    assert.equal(m.reply_markup.inline_keyboard[0][0].callback_data, 'kpo:2');
+    await text(ADMIN, '/invoice 2 100 2500');
+    m = calls.find((c) => c.params.chat_id == BUYER && /Цена заказа #2/.test(c.params.text)).params;
+    assert.match(m.text, /2 500 ₸/);
+    assert.equal(call('sendInvoice').params.payload, 'o:2');
+    await click(BUYER, 'ord:my');
+    assert.ok(screen().data.includes('kpo:2'));
+    await click(3003, 'kpo:2');
+    assert.match(call('answerCallbackQuery').params.text, /неактуален/);
+    await click(BUYER, 'kpo:2');
+    const qr = call('sendPhoto').params;
+    assert.equal(qr.photo, 'QR_IMG');
+    assert.match(qr.caption, /Заказ #2: Таймер рестарта/);
+    assert.match(qr.caption, /2 500 ₸/);
+    await photoMsg(BUYER, 'RECEIPT2');
+    const adm = calls.find((c) => c.method === 'sendPhoto' && c.params.chat_id == ADMIN).params;
+    assert.match(adm.caption, /Заказ #2/);
+    const kpa = adm.reply_markup.inline_keyboard[0][0].callback_data;
+    await click(ADMIN, kpa);
+    assert.ok(calls.some((c) => c.params.chat_id == BUYER && /Оплата получена/.test(c.params.text)));
+    assert.match(call('answerCallbackQuery').params.text, /в работе/);
+    await update({ pre_checkout_query: { id: 'pcq3', from: user(BUYER), currency: 'XTR', total_amount: 100, invoice_payload: 'o:2' } });
+    assert.equal(call('answerPreCheckoutQuery').params.ok, false); // уже оплачен через Kaspi
+    await click(BUYER, 'ord:my');
+    assert.match(screen().caption, /в работе/);
+    await text(ADMIN, `/refund kaspi_${kpa.split(':')[1]}`);
+    assert.match(texts(), /Верните 2 500 ₸/);
+    assert.ok(!call('refundStarPayment'));
+    await text(ADMIN, '/kaspi off');
+  });
+
   await step('custom order: cancel and /start clear the form', async () => {
     await click(BUYER, 'ord:new');
     await click(BUYER, 'ord:cancel', { photo: false });
