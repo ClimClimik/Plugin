@@ -211,8 +211,8 @@ function filtered() {
   const by = {
     new: (a, b) => b.created_at - a.created_at,
     pop: (a, b) => b.sold - a.sold || b.created_at - a.created_at,
-    cheap: (a, b) => a.price - b.price,
-    exp: (a, b) => b.price - a.price,
+    cheap: (a, b) => (a.service ? 1 : 0) - (b.service ? 1 : 0) || a.price - b.price,
+    exp: (a, b) => (a.service ? 1 : 0) - (b.service ? 1 : 0) || b.price - a.price,
     name: (a, b) => a.title.localeCompare(b.title, 'ru'),
   }[state.sort];
   if (words.length) {
@@ -224,6 +224,7 @@ function filtered() {
 }
 
 function priceNode(p) {
+  if (p.service) return el('div', 'price', '💬 Цена по договорённости');
   const d = el('div', 'price', p.price + ' ⭐');
   if (p.kzt) d.appendChild(el('span', 'kzt', ' · ' + fmt(p.kzt) + ' ₸'));
   return d;
@@ -253,7 +254,7 @@ function renderGrid() {
     card.appendChild(wrap);
     const body = el('div', 'body');
     body.appendChild(el('div', 'name', p.title));
-    body.appendChild(el('div', 'meta', (data.categories[p.category] || '') + ' · ' + data.platforms[p.platform]));
+    body.appendChild(el('div', 'meta', p.service ? 'VK · Telegram · Discord' : (data.categories[p.category] || '') + ' · ' + data.platforms[p.platform]));
     body.appendChild(priceNode(p));
     card.appendChild(body);
     card.onclick = () => { haptic(); openProduct(p); };
@@ -284,19 +285,21 @@ function openProduct(p) {
   const c = el('div', 'content');
   c.appendChild(el('h1', null, p.title));
   const tags = el('div', 'tags');
-  [data.platforms[p.platform], data.categories[p.category], p.version && 'v' + p.version, p.sold && '🔥 Купили: ' + p.sold, p.is_new && '🆕 Новинка']
+  (p.service ? [data.categories[p.category]] : [data.platforms[p.platform], data.categories[p.category], p.version && 'v' + p.version, p.sold && '🔥 Купили: ' + p.sold, p.is_new && '🆕 Новинка'])
     .filter(Boolean).forEach((t) => tags.appendChild(el('span', 'tag', t)));
   c.appendChild(tags);
   c.appendChild(priceNode(p));
   c.appendChild(el('p', 'desc', p.description));
-  const ask = el('button', 'ask', '💬 Задать вопрос по плагину');
+  const ask = el('button', 'ask', p.service ? '💬 Задать вопрос' : '💬 Задать вопрос по плагину');
   ask.onclick = () => { haptic(); openChat('По плагину «' + p.title + '»: '); };
   c.appendChild(ask);
   s.appendChild(c);
 
   const a = $('actions'); a.textContent = '';
   const add = (cls, label, fn) => { const b = el('button', cls, label); b.onclick = () => { haptic(); fn(b); }; a.appendChild(b); };
-  if (p.owned) {
+  if (p.service) {
+    add('primary', '📝 Оформить заказ', () => act(p, 'order'));
+  } else if (p.owned) {
     add('primary', '📥 Получить файл в чат', () => act(p, 'download'));
   } else {
     add('primary', '⭐ Купить за ' + p.price + ' Stars', () => act(p, 'invoice'));
@@ -328,7 +331,7 @@ async function act(p, action) {
     });
   } else {
     toast(r.message || 'Готово');
-    if (action === 'card') setTimeout(() => tg.close(), 900);
+    if (action === 'card' || action === 'order') setTimeout(() => tg.close(), 900);
   }
 }
 

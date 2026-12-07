@@ -943,6 +943,45 @@ try {
     assert.match(screen().caption, /🎮 Мини-игры/);
   });
 
+  const toChat = (id) => calls.filter((c) => c.params.chat_id == id || new RegExp(`name="chat_id"\\r\\n\\r\\n${id}\\r\\n`).test(c.params.raw || ''));
+  const textTo = (id) => toChat(id).map((c) => c.params.text || c.params.caption || c.params.raw || '').join('\n---\n');
+
+  await step('services: price by agreement, order instead of purchase', async () => {
+    const C = 3005;
+    await text(ADMIN, '/set 1 cat services'); assert.match(texts(), /обновлено/);
+    await click(C, 'p:1:all:0');
+    let s = screen();
+    assert.match(s.caption, /по договорённости/);
+    assert.ok(isImg(s.photo, 'bots') || s.photo === 'PHOTO_X' || /^UPPHOTO/.test(s.photo));
+    assert.equal(s.data[0], 'svc:1');
+    assert.ok(!s.data.includes('buy:1') && !s.data.some((d) => /^(kp|cr):/.test(d)));
+    await click(C, 'buy:1'); assert.ok(!call('sendInvoice'));
+    await click(C, 'kp:1'); assert.match(call('answerCallbackQuery').params.text, /услуга/);
+    await click(C, 'cat:all:0');
+    assert.ok(screen().kb.flat().some((b) => /SuperShop · по договорённости/.test(b.text)));
+    await click(C, 'svc:1', { photo: false });
+    assert.match(texts(), /Заявка: SuperShop[\s\S]*Шаг 1\/3/);
+    await text(C, 'Нужен RCON-бот в Discord: команды /kick /ban и онлайн сервера');
+    assert.match(texts(), /Шаг 2\/3/);
+    await click(C, 'ord:bud:b0', { photo: false }); assert.match(texts(), /Шаг 3\/3. Когда нужен бот/);
+    await click(C, 'ord:dl:d2', { photo: false }); assert.match(texts(), /🤖 Услуга: <b>SuperShop/);
+    await click(C, 'ord:send', { photo: false });
+    const adm = calls.find((c) => c.params.chat_id == ADMIN && /Новый заказ/.test(c.params.text || '')).params.text;
+    assert.match(adm, /🤖 Услуга[\s\S]*RCON-бот/);
+    const c = await catalog();
+    const sv = c.products.find((p) => p.id === 1);
+    assert.equal(sv.service, true);
+    assert.equal(sv.kzt, 0);
+    assert.equal(c.categories.services, '🤖 Услуги');
+    const inv = await action({ initData: initData(user(FAN)), id: 1, action: 'invoice' });
+    assert.equal(inv.ok, false);
+    const ord = await action({ initData: initData(user(FAN)), id: 1, action: 'order' });
+    assert.equal(ord.ok, true);
+    assert.match(textTo(FAN), /Шаг 1\/3/);
+    await click(FAN, 'ord:cancel', { photo: false });
+    await text(ADMIN, '/set 1 cat minigames');
+  });
+
   // ── техподдержка ──
   const supGet = async (init) => {
     calls = [];
@@ -955,8 +994,6 @@ try {
       : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     return { status: r.status, ...(await r.json()) };
   };
-  const toChat = (id) => calls.filter((c) => c.params.chat_id == id || new RegExp(`name="chat_id"\\r\\n\\r\\n${id}\\r\\n`).test(c.params.raw || ''));
-  const textTo = (id) => toChat(id).map((c) => c.params.text || c.params.caption || c.params.raw || '').join('\n---\n');
 
   await step('support: mini app chat reaches admin, reply by swipe comes back', async () => {
     assert.equal((await supGet()).status, 401);

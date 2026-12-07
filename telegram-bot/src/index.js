@@ -12,10 +12,11 @@ import avatarJpg from '../public/avatar.jpg';
 
 import orderJpg from '../public/order.jpg';
 import aboutJpg from '../public/about.jpg';
+import botsJpg from '../public/bots.jpg';
 import { PM5_PLUGINS } from './catalog-pm5.js';
 import { appHtml } from './webapp.js';
 
-const IMAGES = { banner: bannerJpg, pe: peJpg, bedrock: bedrockJpg, avatar: avatarJpg, order: orderJpg, about: aboutJpg };
+const IMAGES = { banner: bannerJpg, pe: peJpg, bedrock: bedrockJpg, avatar: avatarJpg, order: orderJpg, about: aboutJpg, bots: botsJpg };
 const ASSET_VERSION = 1; // увеличьте после замены картинок в public/, чтобы Telegram их перекачал
 const PAGE_SIZE = 8;
 const MAX_PRICE = 100000;
@@ -42,9 +43,12 @@ const PLATFORMS = {
 };
 // Категории плагинов (ключ хранится в products.category)
 const CATEGORIES = {
-  essentials: '⭐ Основа сервера', economy: '💰 Экономика', protect: '🛡 Защита', teleport: '🌀 Телепорты',
+  services: '🤖 Услуги', essentials: '⭐ Основа сервера', economy: '💰 Экономика', protect: '🛡 Защита', teleport: '🌀 Телепорты',
   chat: '💬 Чат и ранги', minigames: '🎮 Мини-игры', pvp: '⚔️ PvP', world: '🌍 Мир', admin: '🛠 Админ', other: '🧩 Другое',
 };
+// Услуги (боты и т.п.) не продаются за фиксированную цену: вместо покупки — заявка, цену админ называет после ТЗ
+const isService = (p) => p?.category === 'services';
+const priceLabel = (p) => (isService(p) ? 'по договорённости' : `${p.price} ⭐`);
 const catLabel = (c) => CATEGORIES[c] || CATEGORIES.other;
 const platLabel = (p) => `${PLATFORMS[p].icon} ${PLATFORMS[p].name}`;
 
@@ -262,7 +266,7 @@ const shopName = (env) => env.SHOP_NAME || 'Minecraft Plugins Shop';
 const imageUrl = (env, name) => `${env.ORIGIN}/${name}.jpg?v=${ASSET_VERSION}`;
 const image = (env, name) => ({ asset: name }); // картинка бота: при показе берётся из кэша file_id или по ссылке
 const isNew = (p) => now() - p.created_at < NEW_DAYS * 86400;
-const productImage = (env, p) => p.photo_id || image(env, PLATFORMS[p.platform].img);
+const productImage = (env, p) => p.photo_id || image(env, isService(p) ? 'bots' : PLATFORMS[p.platform].img);
 const mediaKey = (name) => `${name}:v${ASSET_VERSION}`;
 
 const fmtCard = (d) => d.replace(/(\d{4})(?=\d)/g, '$1 ');
@@ -491,6 +495,10 @@ async function onCallback(q, env) {
     await adminPickPlatform(env, chatId, q.from.id, m[1]);
   } else if (/^bc:/.test(data) && isAdmin(env, q.from.id)) {
     notice = await onBroadcastCallback(q, env, data, chatId, msg);
+  } else if ((m = /^svc:(\d+)$/.exec(data))) {
+    notice = await startServiceOrder(env, chatId, q.from, Number(m[1]));
+  } else if ((m = /^(?:kp|cr):(\d+)$/.exec(data)) && isService(await getProduct(env, Number(m[1])))) {
+    notice = 'Это услуга — цену назовём после описания задачи.';
   } else if (/^cr[a-z]*:/.test(data)) {
     notice = await onCryptoCallback(q, env, data, chatId);
   } else if (/^kp[a-z]*:/.test(data)) {
@@ -535,7 +543,7 @@ async function showCatalog(env, chatId, msg, userId, platform, page) {
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   page = Math.min(Math.max(0, page), pages - 1);
   const { results } = await env.DB.prepare(
-    `SELECT p.id, p.title, p.price, p.created_at,
+    `SELECT p.id, p.title, p.price, p.created_at, p.category,
             EXISTS (SELECT 1 FROM purchases pu WHERE pu.product_id = p.id AND pu.user_id = ? AND pu.refunded = 0) AS owned
      FROM products p WHERE ${where} ORDER BY p.id DESC LIMIT ? OFFSET ?`,
   ).bind(userId, ...binds, PAGE_SIZE, page * PAGE_SIZE).all();
@@ -553,7 +561,7 @@ async function showCatalog(env, chatId, msg, userId, platform, page) {
   }
 
   const kb = results.map((p) => [btn(
-    `${p.owned ? '✅ ' : isNew(p) ? '🆕 ' : ''}${p.title} · ${p.price} ⭐`,
+    `${p.owned ? '✅ ' : isNew(p) ? '🆕 ' : ''}${p.title} · ${priceLabel(p)}`,
     `p:${p.id}:${platform}:${page}`,
   )]);
   const nav = [];
@@ -566,11 +574,13 @@ async function showCatalog(env, chatId, msg, userId, platform, page) {
 }
 
 function productCaption(p, { sold = 0, bought = false, kzt = 0 } = {}) {
+  const svc = isService(p);
   let head =
-    `🧩 <b>${esc(p.title)}</b>${isNew(p) ? '  🆕' : ''}\n${LINE}\n` +
-    `${platLabel(p.platform)} · ${catLabel(p.category)}\n` +
-    (p.version ? `🏷 Версия: <b>${esc(p.version)}</b>\n` : '') +
-    `⭐ Цена: <b>${p.price} Stars</b>\n` +
+    `${svc ? '🤖' : '🧩'} <b>${esc(p.title)}</b>${isNew(p) ? '  🆕' : ''}\n${LINE}\n` +
+    (svc ? `${catLabel(p.category)}\n` : `${platLabel(p.platform)} · ${catLabel(p.category)}\n`) +
+    (p.version && !svc ? `🏷 Версия: <b>${esc(p.version)}</b>\n` : '') +
+    (svc ? '💬 Цена: <b>по договорённости</b> — назовём после описания задачи\n'
+      : `⭐ Цена: <b>${p.price} Stars</b>\n`) +
     (kzt ? `💳 В тенге: <b>${fmtKzt(kzt)}</b>\n` : '') +
     (sold ? `🔥 Купили: <b>${sold}</b> ${plural(sold, 'раз', 'раза', 'раз')}\n` : '') +
     (bought ? '\n✅ <b>Плагин уже у вас</b> — скачайте актуальную версию кнопкой ниже.\n' : '');
@@ -587,6 +597,14 @@ async function showProduct(env, chatId, msg, userId, id, platform, page) {
   const bought = p ? await owns(env, userId, id) : false;
   if (!p || (!p.active && !bought)) {
     return render(env, chatId, msg, image(env, 'banner'), '😕 Этот плагин больше не продаётся.', [[btn('🏠 Меню', 'home')]]);
+  }
+  if (isService(p)) {
+    const { caption, truncated } = productCaption(p);
+    const kb = [[btn('📝 Оформить заказ', `svc:${id}`)]];
+    kb.push([{ text: '💬 Задать вопрос', web_app: { url: supportAppUrl(env) } }]);
+    if (truncated) kb.push([btn('📖 Полное описание', `desc:${id}`)]);
+    kb.push([appButton(env, '🛒 Каталог'), btn('🏠 Меню', 'home')]);
+    return render(env, chatId, msg, productImage(env, p), caption, kb);
   }
   const sold = await soldCount(env, id);
   const settings = await getSettings(env);
@@ -701,6 +719,7 @@ async function showTerms(env, chatId, msg) {
 async function sendInvoice(env, chatId, userId, id) {
   const p = await getProduct(env, id);
   if (!p || !p.active) return 'Этот плагин больше не продаётся.';
+  if (isService(p)) return 'Это услуга — нажмите «Оформить заказ», цену назовём после описания задачи.';
   if (await owns(env, userId, id)) return 'Вы уже купили этот плагин — он в разделе «📦 Мои покупки».';
   const r = await tg(env, 'sendInvoice', {
     chat_id: chatId,
@@ -723,7 +742,7 @@ async function onPreCheckout(q, env) {
   if (om) return orderPreCheckout(q, env, Number(om[1]));
   const m = /^p:(\d+)$/.exec(q.invoice_payload || '');
   const p = m && (await getProduct(env, Number(m[1])));
-  if (!p || !p.active) return reject('Этот плагин больше не продаётся.');
+  if (!p || !p.active || isService(p)) return reject('Этот плагин больше не продаётся.');
   if (q.currency !== 'XTR' || q.total_amount !== p.price) {
     return reject('Цена изменилась. Откройте карточку плагина и купите заново.');
   }
@@ -999,7 +1018,7 @@ async function adminProducts(env, chatId) {
   if (!results.length) return send(env, chatId, 'Плагинов пока нет. Добавьте первый: /add');
   return sendLong(env, chatId, [`📋 <b>Плагины</b>\n${LINE}`, ...results.map((p) =>
     `<b>#${p.id}</b> ${p.active ? '' : '🙈 '}${esc(p.title)}${p.version ? ` v${esc(p.version)}` : ''}\n` +
-    `    ${PLATFORMS[p.platform].icon} · ${catLabel(p.category)} · ${p.price} ⭐${p.price_kzt ? ` · ${fmtKzt(p.price_kzt)}` : ''} · продаж: ${p.sold}`)]);
+    `    ${PLATFORMS[p.platform].icon} · ${catLabel(p.category)} · ${priceLabel(p)}${p.price_kzt ? ` · ${fmtKzt(p.price_kzt)}` : ''} · продаж: ${p.sold}`)]);
 }
 
 async function adminStats(env, chatId) {
@@ -1092,6 +1111,7 @@ async function adminRefund(env, chatId, chargeId) {
 const ORDER_CORES = {
   pm5: 'PocketMine-MP 5', pm4: 'PocketMine-MP 4', pm3: 'PocketMine-MP 3 / старые ядра',
   nukkit: 'Nukkit / PowerNukkit', addon: 'Аддон Bedrock (.mcpack)', other: 'Другое / не знаю',
+  bot: '🤖 Бот VK / Telegram / Discord',
 };
 const ORDER_BUDGETS = { b1: 'до 100 ⭐', b2: '100–300 ⭐', b3: '300–700 ⭐', b4: 'от 700 ⭐', b0: '🤝 Обсудим' };
 const ORDER_DEADLINES = { d1: '🐢 Не срочно', d2: '📅 В течение недели', d3: '⚡ Срочно (1–3 дня)' };
@@ -1118,8 +1138,10 @@ function choiceKeyboard(map, prefix, perRow = 2) {
 
 function orderSummary(o) {
   return (
-    `🧩 Ядро: <b>${esc(ORDER_CORES[o.core] || o.core)}</b>${o.version ? ` · ${esc(o.version)}` : ''}\n` +
-    `📌 Плагин: <b>${esc(o.title)}</b>\n` +
+    (o.core === 'bot'
+      ? `🤖 Услуга: <b>${esc(o.title)}</b>\n`
+      : `🧩 Ядро: <b>${esc(ORDER_CORES[o.core] || o.core)}</b>${o.version ? ` · ${esc(o.version)}` : ''}\n` +
+        `📌 Плагин: <b>${esc(o.title)}</b>\n`) +
     `💰 Бюджет: ${esc(ORDER_BUDGETS[o.budget] || o.budget)}\n` +
     `⏱ Срок: ${esc(ORDER_DEADLINES[o.deadline] || o.deadline)}\n` +
     (o.attachment ? '📎 Вложение: есть\n' : '') +
@@ -1171,6 +1193,31 @@ async function startOrder(env, chatId, from) {
     { reply_markup: choiceKeyboard(ORDER_CORES, 'ord:core') });
 }
 
+// Заявка на услугу (бота): короткая анкета — описание, бюджет, срок
+const SERVICE_PROMPTS = {
+  ord_desc: () => ({
+    text: 'Шаг 1/3. Опишите, какой бот нужен:\n' +
+      '• где он будет работать — ВКонтакте, Telegram или Discord\n' +
+      '• что должен уметь (например: RCON-команды, онлайн сервера, донат, модерация)\n' +
+      '• ядро и версия сервера, если знаете\n\nМожно приложить скриншот или файл — описание добавьте в подпись.',
+    kb: { inline_keyboard: [ORDER_CANCEL_ROW] },
+  }),
+  ord_budget: () => ({ text: 'Шаг 2/3. Ваш бюджет:', kb: choiceKeyboard(ORDER_BUDGETS, 'ord:bud') }),
+  ord_deadline: () => ({ text: 'Шаг 3/3. Когда нужен бот?', kb: choiceKeyboard(ORDER_DEADLINES, 'ord:dl', 1) }),
+};
+
+async function startServiceOrder(env, chatId, from, id) {
+  const p = await getProduct(env, id);
+  if (!p || !p.active || !isService(p)) return 'Эта услуга сейчас недоступна.';
+  const { n } = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM orders WHERE user_id = ? AND status IN (${OPEN_STATUSES.map(() => '?').join(',')})`,
+  ).bind(from.id, ...OPEN_STATUSES).first();
+  if (n >= MAX_OPEN_ORDERS) return `У вас уже ${n} активных заказа — дождитесь их выполнения.`;
+  await send(env, chatId, `📝 <b>Заявка: ${esc(p.title)}</b>\n${LINE}\nМы изучим задачу и назовём цену и сроки. Оплата — только после согласования.`);
+  await orderStep(env, chatId, from.id, 'ord_desc', { core: 'bot', version: '', title: p.title.slice(0, 64) });
+  return undefined;
+}
+
 const ORDER_PROMPTS = {
   ord_version: () => ({
     text: 'Шаг 2/6. Какая версия ядра или игры? Например: <code>5.21</code> или <code>1.21.50</code>',
@@ -1198,7 +1245,7 @@ async function orderStep(env, chatId, userId, step, data, msg = null) {
       [btn('🔄 Заполнить заново', 'ord:new'), btn('✖️ Отмена', 'ord:cancel')],
     ]);
   }
-  const { text, kb } = ORDER_PROMPTS[step]();
+  const { text, kb } = ((data.core === 'bot' && SERVICE_PROMPTS[step]) || ORDER_PROMPTS[step])();
   return editOrSend(env, chatId, msg, text, kb.inline_keyboard);
 }
 
@@ -2221,9 +2268,10 @@ async function appCatalog(request, env) {
   }
   const products = results.map((p) => ({
     id: p.id, title: p.title, description: shortDesc(p.description), platform: p.platform, version: p.version,
-    price: p.price, kzt: kztPrice(p, kaspi) || kztPrice(p, cpay), category: CATEGORIES[p.category] ? p.category : 'other',
+    price: p.price, service: isService(p), kzt: isService(p) ? 0 : kztPrice(p, kaspi) || kztPrice(p, cpay), category: CATEGORIES[p.category] ? p.category : 'other',
     created_at: p.created_at, is_new: isNew(p), sold: p.sold, owned: owned.has(p.id),
-    img: p.photo_id ? `/app/img/${p.id}?v=${encodeURIComponent(p.photo_id.slice(-16))}` : `/${PLATFORMS[p.platform].img}.jpg?v=${ASSET_VERSION}`,
+    img: p.photo_id ? `/app/img/${p.id}?v=${encodeURIComponent(p.photo_id.slice(-16))}`
+      : `/${isService(p) ? 'bots' : PLATFORMS[p.platform].img}.jpg?v=${ASSET_VERSION}`,
   }));
   return Response.json({
     shop: shopName(env), products, categories: CATEGORIES,
@@ -2248,6 +2296,11 @@ async function appAction(request, env) {
   const bought = p ? await owns(env, user.id, p.id) : false;
   if (!p || (!p.active && !bought)) return fail('Этот плагин больше не продаётся');
 
+  if (body.action === 'order') {
+    const notice = await startServiceOrder(env, user.id, user, p.id);
+    return notice ? fail(notice) : Response.json({ ok: true, message: '📝 Заявка открыта в чате с ботом' });
+  }
+  if (isService(p)) return fail('Это услуга — оформите заказ');
   if (body.action === 'invoice') {
     if (bought) return fail('Вы уже купили этот плагин');
     const r = await tg(env, 'createInvoiceLink', {
@@ -2317,7 +2370,7 @@ async function showSearch(env, chatId, from, query) {
     await send(env, chatId, `🔎 По запросу «${esc(q)}» ничего не нашлось. Попробуйте другое слово или откройте каталог 👇`);
     return showHome(env, chatId, null, from);
   }
-  const kb = found.map((p) => [btn(`${p.title} · ${p.price} ⭐`, `p:${p.id}:all:0`)]);
+  const kb = found.map((p) => [btn(`${p.title} · ${priceLabel(p)}`, `p:${p.id}:all:0`)]);
   kb.push([appButton(env, '🔎 Каталог с фильтрами'), btn('🏠 Меню', 'home')]);
   return render(env, chatId, null, image(env, 'banner'),
     `🔎 <b>Поиск: «${esc(q)}»</b>\n${LINE}\nНайдено: <b>${found.length}</b>${found.length === 10 ? '+' : ''}\n\nВыберите плагин 👇`, kb);
