@@ -527,16 +527,11 @@ async function onCallback(q, env) {
 // ───────────────────────────── Экраны ─────────────────────────────
 
 async function showHome(env, chatId, msg, from) {
-  const settings = await getSettings(env);
-  const kaspi = kaspiConfig(settings);
-  const cpay = cryptoConfig(settings, env);
-  const methods = ['Telegram Stars ⭐', kaspi.on && 'Kaspi 🇰🇿', cpay.on && 'криптой 🪙'].filter(Boolean);
   const caption =
     `⛏ <b>${esc(shopName(env))}</b>\n${LINE}\n` +
     `Привет, <b>${esc(from?.first_name || 'игрок')}</b>! Здесь плагины для серверов ` +
     '<b>Minecraft PE</b> и <b>Bedrock Edition</b>.\n\n' +
     '⚡ Файл приходит сразу после оплаты\n' +
-    (methods.length > 1 ? `💳 Оплата: ${methods.join(', ')}\n` : '⭐ Оплата Telegram Stars прямо в чате\n') +
     '♻️ Обновления купленных плагинов — бесплатно\n\n' +
     '🔎 В каталоге — поиск, категории и фильтры PE / Bedrock 👇';
   return render(env, chatId, msg, image(env, 'banner'), caption, [

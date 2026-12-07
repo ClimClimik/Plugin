@@ -395,7 +395,7 @@ try {
     await click(BUYER, 'p:1:all:0');
     assert.match(screen().caption, /В тенге: <b>1 500 ₸<\/b>/);
     await click(BUYER, 'home');
-    assert.match(screen().caption, /Kaspi 🇰🇿, криптой 🪙/);
+    assert.doesNotMatch(screen().caption, /Оплата:/); // способы оплаты в меню не перечисляем
   });
 
   await step('kaspi qr mode: QR, receipt, admin approves, file delivered', async () => {
