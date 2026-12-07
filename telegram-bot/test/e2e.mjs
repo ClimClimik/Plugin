@@ -838,6 +838,7 @@ try {
     assert.match(r.headers.get('content-type'), /text\/html/);
     const html = await r.text();
     assert.match(html, /telegram-web-app\.js/);
+    assert.match(html, /href="https:\/\/t\.me\/support_test"/);
     assert.match(html, /\/app\/api\/catalog/);
     const c = await catalog();
     assert.ok(c.products.length >= 5);
@@ -1057,9 +1058,11 @@ try {
     const s = screen();
     assert.ok(s.data.some((d) => /\/app\?support=1$/.test(d)));
     assert.ok(s.data.includes('sup:write'));
-    assert.doesNotMatch(s.caption, /support_test/);
+    assert.match(s.caption, /Живая техподдержка:<\/b> @support_test/);
+    assert.ok(s.data.includes('https://t.me/support_test'));
     await click(BUYER, 'about');
-    assert.doesNotMatch(screen().caption, /support_test/);
+    assert.match(screen().caption, /Живая техподдержка: @support_test/);
+    assert.ok(screen().data.includes('https://t.me/support_test'));
     assert.ok(screen().data.some((d) => /\/app\?support=1$/.test(d)));
   });
 

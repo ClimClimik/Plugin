@@ -1,8 +1,9 @@
 // Мини-приложение каталога (Telegram Web App): поиск, категории, сортировка, карточки с картинками.
 // Отдаётся воркером по адресу /app, данные берёт из /app/api/catalog.
 
-export function appHtml(shopName) {
+export function appHtml(shopName, contact = '') {
   const title = String(shopName).replace(/[<>&"]/g, '');
+  const live = /^@\w{4,}$/.test(contact) ? contact : '';
   return `<!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -93,6 +94,7 @@ export function appHtml(shopName) {
   .chat-head b { display: block; }
   .chat-head small { color: var(--hint); }
   .chat-head .x { margin-left: auto; border: 0; background: none; color: var(--hint); font-size: 22px; }
+  .live { display: block; padding: 8px 14px; background: var(--card); color: var(--link); text-decoration: none; font-size: 14px; }
   .msgs { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
   .msg { max-width: 82%; padding: 8px 11px; border-radius: 14px; white-space: pre-wrap; word-wrap: break-word; }
   .msg.me { align-self: flex-end; background: var(--btn); color: var(--btn-text); border-bottom-right-radius: 4px; }
@@ -151,6 +153,7 @@ export function appHtml(shopName) {
     <div><b>Поддержка</b><small>Ответ придёт сюда и в чат с ботом</small></div>
     <button class="x" id="chatClose" aria-label="Закрыть">✕</button>
   </div>
+  ${live ? `<a class="live" id="live" href="https://t.me/${live.slice(1)}">👤 Живая техподдержка: <b>${live}</b></a>` : ''}
   <div class="msgs" id="msgs"></div>
   <div class="preview" id="preview"><img id="previewImg" alt=""><span>Фото прикреплено</span><button id="previewDel">✕</button></div>
   <div class="composer">
@@ -421,6 +424,7 @@ async function sendChat() {
   await loadChat();
 }
 
+if ($('live')) $('live').onclick = (e) => { if (tg && tg.openTelegramLink) { e.preventDefault(); tg.openTelegramLink($('live').href); } };
 $('supBtn').onclick = () => { haptic(); openChat(); };
 $('chatClose').onclick = closeChat;
 $('sendBtn').onclick = sendChat;

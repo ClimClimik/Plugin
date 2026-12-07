@@ -134,7 +134,7 @@ export default {
 
     // Мини-приложение каталога
     if (url.pathname === '/app' && request.method === 'GET') {
-      return new Response(appHtml(shopName(env)), {
+      return new Response(appHtml(shopName(env), liveContact(env)), {
         headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' },
       });
     }
@@ -262,6 +262,9 @@ const adminIds = (env) => (env.ADMIN_IDS || '').split(',').map((s) => s.trim()).
 const isAdmin = (env, id) => adminIds(env).includes(String(id));
 // Связь с поддержкой — через чат в боте/каталоге, личный контакт владельца не показываем
 const support = () => 'в поддержку';
+// Живая техподдержка — контакт из SUPPORT_CONTACT (например @vashenkow)
+const liveContact = (env) => (/^@\w{4,}$/.test(env.SUPPORT_CONTACT || '') ? env.SUPPORT_CONTACT : '');
+const liveButton = (env) => (liveContact(env) ? [{ text: `👤 Живая техподдержка ${liveContact(env)}`, url: `https://t.me/${liveContact(env).slice(1)}` }] : null);
 const shopName = (env) => env.SHOP_NAME || 'Minecraft Plugins Shop';
 const imageUrl = (env, name) => `${env.ORIGIN}/${name}.jpg?v=${ASSET_VERSION}`;
 const image = (env, name) => ({ asset: name }); // картинка бота: при показе берётся из кэша file_id или по ссылке
@@ -666,8 +669,10 @@ async function showHelp(env, chatId, msg) {
     '<b>Потеряли файл?</b>\nОн всегда есть в разделе «📦 Мои покупки».\n\n' +
     '<b>Нужно что-то поправить?</b>\n7 дней после покупки правки бесплатно — просто напишите нам.\n\n' +
     '<b>Что-то не работает?</b>\nНапишите в поддержку прямо здесь — поможем с установкой и настройкой, а если не получится — вернём деньги. ' +
-    'Ответ придёт в этот чат.';
+    'Ответ придёт в этот чат.' +
+    (liveContact(env) ? `\n\n<b>Живая техподдержка:</b> ${esc(liveContact(env))}` : '');
   const kb = supportButtons(env);
+  if (liveButton(env)) kb.push(liveButton(env));
   kb.push([btn('📄 Условия продажи', 'terms')]);
   kb.push([btn('🏠 Меню', 'home')]);
   return render(env, chatId, msg, image(env, 'banner'), caption, kb);
@@ -692,10 +697,12 @@ async function showAbout(env, chatId, msg) {
     '✏️ Бесплатные правки 7 дней после покупки — напишите, что изменить, и мы доработаем\n' +
     '♻️ Обновления купленных плагинов — бесплатно и навсегда\n' +
     '⚙️ Всё настраивается в config.yml, всё на русском\n' +
-    '💬 Живая поддержка прямо в боте — поможем установить и настроить\n\n' +
+    '💬 Поддержка прямо в боте — поможем установить и настроить\n' +
+    (liveContact(env) ? `👤 Живая техподдержка: ${esc(liveContact(env))}\n` : '') + '\n' +
     '🛠 Нужен свой плагин? Напишем под ваш сервер.';
   const kb = [[appButton(env, '🛒 Каталог'), btn('🛠 Плагин на заказ', 'order')]];
   kb.push([{ text: '💬 Написать в поддержку', web_app: { url: supportAppUrl(env) } }]);
+  if (liveButton(env)) kb.push(liveButton(env));
   kb.push([btn('📄 Условия', 'terms'), btn('🏠 Меню', 'home')]);
   return render(env, chatId, msg, image(env, 'about'), caption, kb);
 }

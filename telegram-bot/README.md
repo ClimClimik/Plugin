@@ -59,7 +59,7 @@ Telegram-бот для продажи плагинов (PocketMine-MP, аддо�
    ```
 4. **Настройте `wrangler.toml`** (раздел `[vars]`):
    - `ADMIN_IDS` — ваш Telegram ID (узнать: [@userinfobot](https://t.me/userinfobot)); несколько ID пишутся через запятую
-   - `SUPPORT_CONTACT` — больше не показывается покупателям: поддержка работает через чат в боте (см. «Техподдержка»)
+   - `SUPPORT_CONTACT` — ваш @username: показывается как «Живая техподдержка» рядом с чатом поддержки в боте
    - `BOT_USERNAME` — username бота без `@`
 5. **Добавьте секреты:**
    ```bash
