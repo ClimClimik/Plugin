@@ -328,6 +328,7 @@ try {
     assert.ok(isImg(s.photo, 'about'));
     assert.match(s.caption, /опытных разработчиков/);
     assert.match(s.caption, /вернём деньги/);
+    assert.match(s.caption, /правки 7 дней/);
     assert.doesNotMatch(s.caption, /отзыв/i);
     assert.ok(visible(s.caption) <= 1024, `caption too long: ${visible(s.caption)}`);
     assert.ok(s.data.includes('https://t.me/support_test'));
