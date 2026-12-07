@@ -13,10 +13,11 @@ import avatarJpg from '../public/avatar.jpg';
 import orderJpg from '../public/order.jpg';
 import aboutJpg from '../public/about.jpg';
 import botsJpg from '../public/bots.jpg';
+import promoJpg from '../public/promo.jpg';
 import { PM5_PLUGINS } from './catalog-pm5.js';
 import { appHtml } from './webapp.js';
 
-const IMAGES = { banner: bannerJpg, pe: peJpg, bedrock: bedrockJpg, avatar: avatarJpg, order: orderJpg, about: aboutJpg, bots: botsJpg };
+const IMAGES = { banner: bannerJpg, pe: peJpg, bedrock: bedrockJpg, avatar: avatarJpg, order: orderJpg, about: aboutJpg, bots: botsJpg, promo: promoJpg };
 const ASSET_VERSION = 1; // увеличьте после замены картинок в public/, чтобы Telegram их перекачал
 const PAGE_SIZE = 8;
 const MAX_PRICE = 100000;
@@ -63,6 +64,7 @@ const USER_COMMANDS = [
   { command: 'order', description: '🛠 Плагин на заказ' },
   { command: 'paysupport', description: '🆘 Помощь и поддержка' },
   { command: 'support', description: '💬 Написать в поддержку' },
+  { command: 'free', description: '🎁 Бесплатный плагин' },
   { command: 'about', description: 'ℹ️ О магазине' },
   { command: 'terms', description: '📄 Условия продажи' },
 ];
@@ -78,6 +80,7 @@ const ADMIN_COMMANDS = [
   { command: 'stats', description: '📊 Статистика' },
   { command: 'sales', description: '🧾 Последние продажи' },
   { command: 'tickets', description: '💬 Обращения в поддержку' },
+  { command: 'promo', description: '🎁 Скрины за бесплатный плагин' },
   { command: 'staff', description: '👥 Сотрудники поддержки' },
   { command: 'broadcast', description: '📣 Рассылка' },
   { command: 'kaspi', description: '💳 Оплата Kaspi' },
@@ -422,6 +425,7 @@ async function onMessage(msg, env) {
   if (!text.startsWith('/') && (await onKaspiMessage(msg, env))) return;
   if (!text.startsWith('/') && (await onOrderMessage(msg, env))) return;
   if (!text.startsWith('/') && (await onSupportUserMessage(msg, env))) return;
+  if (!text.startsWith('/') && (await onPromoMessage(msg, env))) return;
 
   const [rawCmd, arg] = text.split(/\s+/);
   const cmd = (rawCmd || '').toLowerCase().replace(/@.*$/, '');
@@ -430,10 +434,13 @@ async function onMessage(msg, env) {
 
   if (cmd === '/start') {
     const st = await getState(env, from.id);
-    if (st?.step.startsWith('ord_') || st?.step.startsWith('kp_') || st?.step === 'sup_msg') await clearState(env, from.id);
+    if (st?.step.startsWith('ord_') || st?.step.startsWith('kp_') || st?.step === 'sup_msg' || st?.step === 'promo_shot') await clearState(env, from.id);
     const inv = /^staff_([a-f0-9]{16,})$/.exec(arg || '');
     if (inv) return acceptStaffInvite(env, from, inv[1]);
     if (arg === 'support') return showHelp(env, chatId, null);
+    const ref = /^r_(\d+)$/.exec(arg || '');
+    if (ref) await trackReferral(env, from.id, Number(ref[1]));
+    if (arg === 'free' || ref) return showPromo(env, chatId, null, from);
     await removeLegacyKeyboard(env, chatId);
     const deep = /^p_(\d+)$/.exec(arg || '');
     if (deep) return showProduct(env, chatId, null, from.id, Number(deep[1]), 'all', 0);
@@ -443,6 +450,7 @@ async function onMessage(msg, env) {
   if (cmd === '/my' || legacy === 'my') return showMyPurchases(env, chatId, null, from.id);
   if (cmd === '/paysupport' || cmd === '/help' || legacy === 'help') return showHelp(env, chatId, null);
   if (cmd === '/support') return supportPrompt(env, chatId, from.id);
+  if (cmd === '/free' || cmd === '/promo') return showPromo(env, chatId, null, from);
   if (cmd === '/terms') return showTerms(env, chatId, null);
   if (cmd === '/about') return showAbout(env, chatId, null);
   if (cmd === '/order') return showOrderInfo(env, chatId, null);
@@ -506,6 +514,8 @@ async function onCallback(q, env) {
     notice = await onCryptoCallback(q, env, data, chatId);
   } else if (/^kp[a-z]*:/.test(data)) {
     notice = await onKaspiCallback(q, env, data, chatId, msg);
+  } else if (data === 'promo' || /^(promo:|pr_(ok|no):|free:)/.test(data)) {
+    notice = await onPromoCallback(q, env, data, chatId, msg);
   } else if (/^sup/.test(data)) {
     notice = await onSupportCallback(q, env, data, chatId, msg);
   } else if (data === 'order' || data.startsWith('ord')) {
@@ -531,6 +541,7 @@ async function showHome(env, chatId, msg, from) {
     '🔎 В каталоге — поиск, категории и фильтры PE / Bedrock 👇';
   return render(env, chatId, msg, image(env, 'banner'), caption, [
     [appButton(env, '🛒 Открыть каталог')],
+    [btn('🎁 Бесплатный плагин', 'promo')],
     [btn('🛠 Плагин на заказ', 'order')],
     [btn('📦 Мои покупки', 'my'), btn('ℹ️ О нас', 'about')],
     [btn('🆘 Помощь', 'help')],
@@ -613,6 +624,7 @@ async function showProduct(env, chatId, msg, userId, id, platform, page) {
   const cryptoKzt = bought ? 0 : kztPrice(p, cryptoConfig(settings, env));
   const { caption, truncated } = productCaption(p, { sold, bought, kzt: kzt || cryptoKzt });
   const kb = [[bought ? btn('📥 Скачать файл', `dl:${id}`) : btn(`⭐ Купить за ${p.price} Stars`, `buy:${id}`)]];
+  if (!bought && (await promoReward(env, userId, 'plugin'))) kb.unshift([btn('🎁 Забрать бесплатно (награда)', `free:${id}`)]);
   if (kzt) kb.push([btn(`💳 Kaspi · ${fmtKzt(kzt)}`, `kp:${id}`)]);
   if (cryptoKzt) kb.push([btn(`🪙 Криптой · ${fmtKzt(cryptoKzt)}`, `cr:${id}`)]);
   if (truncated) kb.push([btn('📖 Полное описание', `desc:${id}`)]);
@@ -834,6 +846,7 @@ const ADMIN_HELP =
   '/refund ID_платежа — вернуть звёзды покупателю\n' +
   '/broadcast — рассылка всем пользователям бота\n' +
   '/tickets — обращения в поддержку · /staff — сотрудники поддержки\n' +
+  '/promo — скрины за бесплатный плагин (проверка, статистика)\n' +
   '/kaspi — оплата через Kaspi (настройка и проверка оплат)\n' +
   '/crypto — оплата криптой через @CryptoBot\n\n' +
   '<b>Заказы плагинов</b>\n' +
@@ -899,6 +912,7 @@ async function onAdminMessage(msg, text, env) {
     if (cmd === '/broadcast') return done(onAdminBroadcastCommand(env, chatId, uid, text));
     if (cmd === '/crypto') return done(onAdminCryptoCommand(env, chatId, text));
     if (cmd === '/staff') return done(onAdminStaffCommand(env, chatId, text));
+    if (cmd === '/promo') return done(onAdminPromoCommand(env, chatId, text));
     if ((m = /^\/set\s+(\d+)\s+(\w+)\s+([\s\S]+)$/i.exec(text))) {
       return done(adminSet(env, chatId, Number(m[1]), m[2].toLowerCase(), m[3].trim()));
     }
@@ -1357,12 +1371,24 @@ async function submitOrder(env, chatId, from, d, msg) {
   ).bind(from.id, from.username || null, d.core, d.version || '', d.title, d.description, d.budget, d.deadline,
     d.attachment || null, d.attachment_type || null, now()).run();
   await clearState(env, from.id);
+  // Награда за 30 скринов: этот заказ бесплатный
+  const reward = await promoReward(env, from.id, 'order');
+  let promo = false;
+  if (reward) {
+    const u = await env.DB.prepare("UPDATE promo_rewards SET status = 'used', order_id = ?, used_at = ? WHERE id = ? AND status = 'ready'")
+      .bind(r.meta.last_row_id, now(), reward.id).run();
+    if (u.meta.changes) {
+      promo = true;
+      await env.DB.prepare('UPDATE orders SET promo = 1 WHERE id = ?').bind(r.meta.last_row_id).run();
+    }
+  }
   const o = await getOrder(env, r.meta.last_row_id);
 
   for (const adminId of adminIds(env)) {
     await send(env, adminId,
       `📝 <b>Новый заказ #${o.id}</b>\n${LINE}\n👤 ${userLink(o)} (<code>${o.user_id}</code>)\n${orderSummary(o)}\n\n` +
-      `💬 Ответить: <code>/reply ${o.id} текст</code>\n💳 Выставить счёт: <code>/invoice ${o.id} цена</code>`,
+      (promo ? `🎁 <b>Бесплатный заказ</b> — награда за ${PROMO_ORDER} скринов. Счёт не нужен: когда будет готово — <code>/deliver ${o.id}</code>\n` : '') +
+      `💬 Ответить: <code>/reply ${o.id} текст</code>` + (promo ? '' : `\n💳 Выставить счёт: <code>/invoice ${o.id} цена</code>`),
       { reply_markup: { inline_keyboard: [[btn('✅ Принять', `ord_a:${o.id}`), btn('❌ Отклонить', `ord_r:${o.id}`)]] } });
     if (o.attachment) {
       const method = o.attachment_type === 'photo' ? 'sendPhoto' : 'sendDocument';
@@ -1371,8 +1397,9 @@ async function submitOrder(env, chatId, from, d, msg) {
     }
   }
   return editOrSend(env, chatId, msg,
-    `✅ <b>Заявка #${o.id} отправлена!</b>\n\nМы изучим задачу и напишем вам в этот чат с ценой и сроками. ` +
-    'Обычно это занимает несколько часов.', [[btn('📋 Мои заказы', 'ord:my'), btn('🏠 Меню', 'home')]]);
+    `✅ <b>Заявка #${o.id} отправлена!</b>\n\n` +
+    (promo ? '🎁 Этот заказ <b>бесплатный</b> — награда за скриншоты. Мы изучим задачу и напишем вам в этот чат.'
+      : 'Мы изучим задачу и напишем вам в этот чат с ценой и сроками. Обычно это занимает несколько часов.'), [[btn('📋 Мои заказы', 'ord:my'), btn('🏠 Меню', 'home')]]);
 }
 
 async function showMyOrders(env, chatId, msg, userId) {
@@ -1520,7 +1547,7 @@ async function onAdminOrderCommand(env, chatId, uid, text) {
     if (!o) return done(send(env, chatId, 'Заказ не найден.'));
     await setState(env, uid, 'deliver', { id: o.id });
     return done(send(env, chatId,
-      `Пришлите файл плагина для заказа #${o.id} документом.${o.status !== 'paid' ? `\n⚠️ Заказ ещё не оплачен (${ORDER_STATUS[o.status]}).` : ''}`));
+      `Пришлите файл плагина для заказа #${o.id} документом.${o.status !== 'paid' && !o.promo ? `\n⚠️ Заказ ещё не оплачен (${ORDER_STATUS[o.status]}).` : ''}`));
   }
   if ((m = /^\/reject\s+(\d+)(?:\s+([\s\S]+))?$/i.exec(text))) {
     const o = await getOrder(env, Number(m[1]));
@@ -2285,6 +2312,7 @@ async function appCatalog(request, env) {
     platforms: Object.fromEntries(Object.entries(PLATFORMS).map(([k, v]) => [k, `${v.icon} ${v.name}`])),
     payments: { kaspi: kaspi.on, crypto: cpay.on },
     support_unread: user ? await supportUnread(env, user.id) : 0,
+    free_plugin: user ? !!(await promoReward(env, user.id, 'plugin')) : false,
   }, { headers: { 'cache-control': 'no-store' } });
 }
 
@@ -2299,6 +2327,10 @@ async function appAction(request, env) {
   const user = await checkInitData(env, body.initData);
   if (!user) return fail('Откройте каталог из бота в Telegram', 401);
   await saveUser(env, user);
+  if (body.action === 'promo') {
+    await showPromo(env, user.id, null, user);
+    return Response.json({ ok: true, message: 'Условия отправлены в чат с ботом' });
+  }
   const p = await getProduct(env, Number(body.id));
   const bought = p ? await owns(env, user.id, p.id) : false;
   if (!p || (!p.active && !bought)) return fail('Этот плагин больше не продаётся');
@@ -2308,6 +2340,10 @@ async function appAction(request, env) {
     return notice ? fail(notice) : Response.json({ ok: true, message: '📝 Заявка открыта в чате с ботом' });
   }
   if (isService(p)) return fail('Это услуга — оформите заказ');
+  if (body.action === 'claim') {
+    const r = await claimFreePlugin(env, user, p);
+    return r === true ? Response.json({ ok: true, message: '🎁 Плагин ваш! Файл отправлен в чат с ботом' }) : fail(r);
+  }
   if (body.action === 'invoice') {
     if (bought) return fail('Вы уже купили этот плагин');
     const r = await tg(env, 'createInvoiceLink', {
@@ -2788,4 +2824,238 @@ async function appSupportImage(request, env, ctx, id, sig) {
   const res = new Response(img.body, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' } });
   ctx?.waitUntil(cache.put(request, res.clone()));
   return res;
+}
+
+// ───────────────────────────── Бесплатный плагин за рассылку ─────────────────────────────
+// Пользователь рассылает текст о магазине по беседам про Minecraft и присылает скриншоты.
+// Админ проверяет каждый скрин. 10 засчитанных — любой плагин из каталога, 30 — плагин на заказ.
+
+const PROMO_PLUGIN = 10;
+const PROMO_ORDER = 30;
+const PROMO_MAX_PENDING = 15;
+
+const promoReward = (env, uid, kind) =>
+  env.DB.prepare("SELECT * FROM promo_rewards WHERE user_id = ? AND kind = ? AND status = 'ready'").bind(uid, kind).first();
+
+async function promoStats(env, uid) {
+  const r = await env.DB.prepare(
+    `SELECT SUM(status = 'ok') AS ok, SUM(status = 'review') AS review FROM promo_proofs WHERE user_id = ?`,
+  ).bind(uid).first();
+  const refs = await env.DB.prepare('SELECT COUNT(*) AS n FROM users WHERE ref_by = ?').bind(uid).first();
+  return { ok: r?.ok || 0, review: r?.review || 0, refs: refs?.n || 0 };
+}
+
+const promoLink = (env, uid) => (env.BOT_USERNAME ? `https://t.me/${env.BOT_USERNAME}?start=r_${uid}` : '');
+
+// Кто пришёл по личной ссылке — только новые пользователи (для статистики участника)
+async function trackReferral(env, uid, refBy) {
+  if (refBy === uid) return;
+  await env.DB.prepare('UPDATE users SET ref_by = ? WHERE id = ? AND ref_by IS NULL AND created_at >= ?')
+    .bind(refBy, uid, now() - 120).run();
+}
+
+function progressBar(n, total) {
+  const filled = Math.min(10, Math.round((Math.min(n, total) / total) * 10));
+  return '▰'.repeat(filled) + '▱'.repeat(10 - filled);
+}
+
+async function showPromo(env, chatId, msg, from) {
+  const st = await promoStats(env, from.id);
+  const plugin = await env.DB.prepare('SELECT status FROM promo_rewards WHERE user_id = ? AND kind = ?').bind(from.id, 'plugin').first();
+  const order = await env.DB.prepare('SELECT status FROM promo_rewards WHERE user_id = ? AND kind = ?').bind(from.id, 'order').first();
+  const goal = st.ok < PROMO_PLUGIN ? PROMO_PLUGIN : PROMO_ORDER;
+  const caption =
+    `🎁 <b>Бесплатный плагин</b>\n${LINE}\n` +
+    'Расскажите о магазине в беседах про Minecraft — и получите плагин бесплатно.\n\n' +
+    '<b>Как это работает</b>\n' +
+    '1. Нажмите «Текст для рассылки» и скопируйте его\n' +
+    '2. Отправьте в беседу про Minecraft (ВК, Telegram, Discord) или другу, у которого есть сервер\n' +
+    '3. Сделайте скриншот, где видно ваше сообщение и название беседы\n' +
+    '4. Пришлите скриншоты сюда — мы проверим\n\n' +
+    '<b>Награды</b>\n' +
+    `${plugin ? '✅' : '🎁'} ${PROMO_PLUGIN} скринов — любой плагин из каталога\n` +
+    `${order ? '✅' : '🛠'} ${PROMO_ORDER} скринов — плагин на заказ под ваш сервер\n\n` +
+    `<b>Ваш прогресс:</b> ${progressBar(st.ok, goal)} ${Math.min(st.ok, PROMO_ORDER)}/${goal}\n` +
+    (st.review ? `⏳ На проверке: ${st.review}\n` : '') +
+    (st.refs ? `👥 По вашей ссылке пришло: ${st.refs}\n` : '') +
+    (plugin?.status === 'ready' ? '\n🎉 <b>Награда ждёт!</b> Откройте любой плагин и нажмите «🎁 Забрать бесплатно».\n' : '') +
+    (order?.status === 'ready' ? '\n🎉 <b>Следующий заказ — бесплатно!</b> Оформите заявку в «🛠 Плагин на заказ».\n' : '') +
+    '\n<i>Один скрин — одна беседа или один человек. Беседа должна быть про Minecraft. ' +
+    'Повторы, чужие скрины и спам не засчитываются.</i>';
+  const kb = [];
+  if (st.ok < PROMO_ORDER) {
+    kb.push([btn('📋 Текст для рассылки', 'promo:text')]);
+    kb.push([btn('📸 Отправить скриншоты', 'promo:send')]);
+  }
+  if (plugin?.status === 'ready') kb.push([appButton(env, '🎁 Выбрать плагин')]);
+  if (order?.status === 'ready') kb.push([btn('🛠 Оформить бесплатный заказ', 'ord:new')]);
+  kb.push([btn('🏠 Меню', 'home')]);
+  return render(env, chatId, msg, image(env, 'promo'), caption, kb);
+}
+
+function promoText(env, uid) {
+  return (
+    'Плагины для серверов Minecraft PE / Bedrock\n\n' +
+    'Экономика, телепорты, приват, ранги — всё на русском, файл сразу после оплаты, 7 дней бесплатных правок.\n' +
+    'Оплата Stars, Kaspi или криптой. Плагины и боты (VK, TG, Discord) на заказ.\n\n' +
+    (promoLink(env, uid) || `https://t.me/${env.BOT_USERNAME || ''}`)
+  );
+}
+
+async function promoPrompt(env, chatId, uid) {
+  const st = await promoStats(env, uid);
+  if (st.ok >= PROMO_ORDER) return send(env, chatId, 'Вы уже получили все награды — спасибо! 🙌');
+  await setState(env, uid, 'promo_shot');
+  return send(env, chatId,
+    `📸 <b>Присылайте скриншоты</b>\n${LINE}\nМожно по одному или сразу несколько (альбомом). ` +
+    'На каждом должно быть видно ваше сообщение и название беседы.\n\nКогда закончите — нажмите «Готово».',
+    { reply_markup: { inline_keyboard: [[btn('✅ Готово', 'promo:done')]] } });
+}
+
+async function onPromoMessage(msg, env) {
+  const state = await getState(env, msg.from.id);
+  if (state?.step !== 'promo_shot') return false;
+  const chatId = msg.chat.id;
+  const photo = msg.photo?.length ? msg.photo[msg.photo.length - 1] : null;
+  const imgDoc = msg.document && /^image\//.test(msg.document.mime_type || '') ? msg.document : null;
+  const file = photo || imgDoc;
+  if (!file) {
+    return done(send(env, chatId, 'Нужен скриншот (фото). Когда закончите — «Готово».',
+      { reply_markup: { inline_keyboard: [[btn('✅ Готово', 'promo:done')]] } }));
+  }
+  return done(submitProof(env, msg.from, file, !!imgDoc, chatId));
+}
+
+async function submitProof(env, from, file, isDoc, chatId) {
+  const dup = await env.DB.prepare('SELECT id FROM promo_proofs WHERE file_unique_id = ?').bind(file.file_unique_id || file.file_id).first();
+  if (dup) return send(env, chatId, '⚠️ Этот скриншот уже отправлялся — он не засчитается повторно.');
+  const st = await promoStats(env, from.id);
+  if (st.ok >= PROMO_ORDER) return send(env, chatId, 'Вы уже получили все награды — спасибо! 🙌');
+  if (st.review >= PROMO_MAX_PENDING) return send(env, chatId, `⏳ На проверке уже ${st.review} скринов. Дождитесь проверки и присылайте дальше.`);
+  const r = await env.DB.prepare(
+    "INSERT INTO promo_proofs (user_id, file_id, file_unique_id, is_doc, status, created_at) VALUES (?, ?, ?, ?, 'review', ?)",
+  ).bind(from.id, file.file_id, file.file_unique_id || file.file_id, isDoc ? 1 : 0, now()).run();
+  const id = r.meta.last_row_id;
+  const caption =
+    `📸 <b>Скрин за бесплатный плагин #${id}</b>\n` +
+    `👤 ${userName(from)} · <code>${from.id}</code>\n` +
+    `Засчитано: ${st.ok} · на проверке: ${st.review + 1} · по ссылке пришло: ${st.refs}\n\n` +
+    '<i>Засчитывайте, если видно сообщение о магазине в беседе или переписке про Minecraft.</i>';
+  const kb = { inline_keyboard: [[btn('✅ Засчитать', `pr_ok:${id}`), btn('❌ Отклонить', `pr_no:${id}`)]] };
+  for (const a of adminIds(env)) {
+    await tg(env, isDoc ? 'sendDocument' : 'sendPhoto', { chat_id: a, [isDoc ? 'document' : 'photo']: file.file_id, caption, parse_mode: 'HTML', reply_markup: kb });
+  }
+  return send(env, chatId, `✅ Скрин #${id} принят на проверку (на проверке: ${st.review + 1}).`);
+}
+
+async function decideProof(env, admin, id, approve) {
+  const r = await env.DB.prepare("UPDATE promo_proofs SET status = ?, decided_by = ? WHERE id = ? AND status = 'review'")
+    .bind(approve ? 'ok' : 'no', admin.id, id).run();
+  const p = await env.DB.prepare('SELECT * FROM promo_proofs WHERE id = ?').bind(id).first();
+  if (!p) return 'Скрин не найден.';
+  if (!r.meta.changes) return `Скрин #${id} уже ${p.status === 'ok' ? 'засчитан' : 'отклонён'}.`;
+  if (!approve) {
+    await send(env, p.user_id,
+      `❌ <b>Скрин #${id} не засчитан.</b>\n\nНе видно сообщения о магазине, беседа не про Minecraft или скрин повторяется. Пришлите другой.`,
+      { reply_markup: { inline_keyboard: [[btn('🎁 Мой прогресс', 'promo')]] } });
+    return `Скрин #${id} отклонён.`;
+  }
+  const st = await promoStats(env, p.user_id);
+  let extra = '';
+  for (const [kind, need] of [['plugin', PROMO_PLUGIN], ['order', PROMO_ORDER]]) {
+    if (st.ok < need) continue;
+    const ins = await env.DB.prepare(
+      "INSERT OR IGNORE INTO promo_rewards (user_id, kind, status, created_at) VALUES (?, ?, 'ready', ?)",
+    ).bind(p.user_id, kind, now()).run();
+    if (!ins.meta.changes) continue;
+    extra = kind === 'plugin'
+      ? `\n\n🎉 <b>Вы собрали ${PROMO_PLUGIN} скринов — любой плагин ваш!</b>\nОткройте каталог, выберите плагин и нажмите «🎁 Забрать бесплатно».`
+      : `\n\n🎉 <b>${PROMO_ORDER} скринов — следующий плагин на заказ бесплатно!</b>\nОформите заявку в «🛠 Плагин на заказ».`;
+    for (const a of adminIds(env)) {
+      await send(env, a, `🎁 <code>${p.user_id}</code> получил награду: ${kind === 'plugin' ? 'плагин из каталога' : 'плагин на заказ'}.`);
+    }
+  }
+  const goal = st.ok <= PROMO_PLUGIN ? PROMO_PLUGIN : PROMO_ORDER;
+  const kb = [];
+  if (extra.includes('любой плагин')) kb.push([appButton(env, '🎁 Выбрать плагин')]);
+  else if (extra) kb.push([btn('🛠 Оформить заказ', 'ord:new')]);
+  kb.push([btn('🎁 Мой прогресс', 'promo')]);
+  await send(env, p.user_id,
+    `✅ Скрин #${id} засчитан: <b>${Math.min(st.ok, PROMO_ORDER)}/${goal}</b> ${progressBar(st.ok, goal)}${extra}`,
+    { reply_markup: { inline_keyboard: kb } });
+  return `Скрин #${id} засчитан (${st.ok}).`;
+}
+
+async function claimFreePlugin(env, user, p) {
+  if (!p || !p.active || isService(p)) return 'Этот плагин нельзя забрать бесплатно.';
+  if (await owns(env, user.id, p.id)) return 'Этот плагин уже у вас — выберите другой.';
+  const reward = await promoReward(env, user.id, 'plugin');
+  if (!reward) return 'Награды нет: соберите скриншоты в разделе «🎁 Бесплатный плагин».';
+  const u = await env.DB.prepare("UPDATE promo_rewards SET status = 'used', product_id = ?, used_at = ? WHERE id = ? AND status = 'ready'")
+    .bind(p.id, now(), reward.id).run();
+  if (!u.meta.changes) return 'Награда уже использована.';
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO purchases (user_id, product_id, amount, charge_id, method, amount_kzt, created_at)
+     VALUES (?, ?, 0, ?, 'promo', 0, ?)`,
+  ).bind(user.id, p.id, `promo_${reward.id}`, now()).run();
+  await send(env, user.id, `🎁 <b>Плагин «${esc(p.title)}» ваш!</b>\n\nСпасибо, что рассказали о нас. Файл ниже 👇 Он навсегда в «📦 Мои покупки».`);
+  await sendFile(env, user.id, p);
+  for (const a of adminIds(env)) await send(env, a, `🎁 ${userName(user)} · <code>${user.id}</code> забрал бесплатно «${esc(p.title)}».`);
+  return true;
+}
+
+async function onPromoCallback(q, env, data, chatId, msg) {
+  let m;
+  if (data === 'promo') return void (await showPromo(env, chatId, msg, q.from));
+  if (data === 'promo:text') {
+    await send(env, chatId,
+      '📋 <b>Скопируйте текст</b> (нажмите на него) и отправьте в беседу. В конце — ваша личная ссылка:');
+    await send(env, chatId, `<code>${esc(promoText(env, q.from.id))}</code>`);
+    return undefined;
+  }
+  if (data === 'promo:send') return void (await promoPrompt(env, chatId, q.from.id));
+  if (data === 'promo:done') {
+    const st = await getState(env, q.from.id);
+    if (st?.step === 'promo_shot') await clearState(env, q.from.id);
+    return void (await showPromo(env, chatId, null, q.from));
+  }
+  if ((m = /^free:(\d+)$/.exec(data))) {
+    const r = await claimFreePlugin(env, q.from, await getProduct(env, Number(m[1])));
+    return r === true ? undefined : r;
+  }
+  if ((m = /^pr_(ok|no):(\d+)$/.exec(data)) && isAdmin(env, q.from.id)) {
+    const notice = await decideProof(env, q.from, Number(m[2]), m[1] === 'ok');
+    if (msg) await tg(env, 'editMessageReplyMarkup', { chat_id: chatId, message_id: msg.message_id, reply_markup: { inline_keyboard: [] } });
+    return notice;
+  }
+  return undefined;
+}
+
+async function onAdminPromoCommand(env, chatId, text) {
+  if (/^\/promo\s+review$/i.test(text)) {
+    const { results } = await env.DB.prepare("SELECT * FROM promo_proofs WHERE status = 'review' ORDER BY id LIMIT 10").all();
+    if (!results.length) return send(env, chatId, 'Скринов на проверке нет.');
+    for (const p of results) {
+      await tg(env, p.is_doc ? 'sendDocument' : 'sendPhoto', {
+        chat_id: chatId, [p.is_doc ? 'document' : 'photo']: p.file_id,
+        caption: `📸 Скрин #${p.id} от <code>${p.user_id}</code>`, parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [[btn('✅ Засчитать', `pr_ok:${p.id}`), btn('❌ Отклонить', `pr_no:${p.id}`)]] },
+      });
+    }
+    return undefined;
+  }
+  const s = await env.DB.prepare(
+    "SELECT SUM(status = 'review') AS review, SUM(status = 'ok') AS ok, SUM(status = 'no') AS no, COUNT(DISTINCT user_id) AS users FROM promo_proofs",
+  ).first();
+  const rw = await env.DB.prepare("SELECT kind, COUNT(*) AS n FROM promo_rewards GROUP BY kind").all();
+  const rew = Object.fromEntries(rw.results.map((r) => [r.kind, r.n]));
+  const refs = await env.DB.prepare('SELECT COUNT(*) AS n FROM users WHERE ref_by IS NOT NULL').first();
+  return send(env, chatId,
+    `🎁 <b>Бесплатный плагин за рассылку</b>\n${LINE}\n` +
+    `Участников: <b>${s.users || 0}</b>\n` +
+    `Скринов: ⏳ ${s.review || 0} на проверке · ✅ ${s.ok || 0} · ❌ ${s.no || 0}\n` +
+    `Наград: плагинов ${rew.plugin || 0} · заказов ${rew.order || 0}\n` +
+    `Пришло по личным ссылкам: ${refs.n}\n\n` +
+    `${PROMO_PLUGIN} скринов — плагин из каталога, ${PROMO_ORDER} — плагин на заказ.\n` +
+    '<code>/promo review</code> — прислать скрины на проверке ещё раз');
 }

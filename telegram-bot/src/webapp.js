@@ -94,6 +94,10 @@ export function appHtml(shopName, contact = '') {
   .chat-head b { display: block; }
   .chat-head small { color: var(--hint); }
   .chat-head .x { margin-left: auto; border: 0; background: none; color: var(--hint); font-size: 22px; }
+  .promo { display: flex; align-items: center; gap: 10px; margin: 4px 12px 2px; padding: 10px 12px; border-radius: 12px;
+    background: linear-gradient(90deg, #6b2357, #3a1531); color: #fff; font-size: 14px; border: 0; width: calc(100% - 24px); text-align: left; }
+  .promo b { display: block; font-size: 15px; }
+  .promo span:first-child { font-size: 26px; }
   .live { display: block; padding: 8px 14px; background: var(--card); color: var(--link); text-decoration: none; font-size: 14px; }
   .msgs { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
   .msg { max-width: 82%; padding: 8px 11px; border-radius: 14px; white-space: pre-wrap; word-wrap: break-word; }
@@ -133,6 +137,7 @@ export function appHtml(shopName, contact = '') {
   <div class="chips" id="cats"></div>
   <div class="chips" id="plats"></div>
 </header>
+<button class="promo" id="promo"><span>🎁</span><span id="promoText"><b>Плагин бесплатно</b>Расскажите о нас в беседах — получите любой плагин</span></button>
 <div class="bar"><span id="count"></span>
   <select id="sort">
     <option value="new">🆕 Новые</option>
@@ -302,6 +307,9 @@ function openProduct(p) {
   const add = (cls, label, fn) => { const b = el('button', cls, label); b.onclick = () => { haptic(); fn(b); }; a.appendChild(b); };
   if (p.service) {
     add('primary', '📝 Оформить заказ', () => act(p, 'order'));
+  } else if (!p.owned && data.free_plugin) {
+    add('primary', '🎁 Забрать бесплатно (награда)', () => act(p, 'claim'));
+    add('secondary', '⭐ Купить за ' + p.price + ' Stars', () => act(p, 'invoice'));
   } else if (p.owned) {
     add('primary', '📥 Получить файл в чат', () => act(p, 'download'));
   } else {
@@ -334,7 +342,8 @@ async function act(p, action) {
     });
   } else {
     toast(r.message || 'Готово');
-    if (action === 'card' || action === 'order') setTimeout(() => tg.close(), 900);
+    if (action === 'claim') { p.owned = true; data.free_plugin = false; openProduct(p); renderChips(); renderGrid(); }
+    if (action === 'card' || action === 'order' || action === 'promo') setTimeout(() => tg.close(), 900);
   }
 }
 
@@ -425,6 +434,7 @@ async function sendChat() {
 }
 
 if ($('live')) $('live').onclick = (e) => { if (tg && tg.openTelegramLink) { e.preventDefault(); tg.openTelegramLink($('live').href); } };
+$('promo').onclick = () => { haptic(); if (!data.free_plugin) act({ id: 0 }, 'promo'); };
 $('supBtn').onclick = () => { haptic(); openChat(); };
 $('chatClose').onclick = closeChat;
 $('sendBtn').onclick = sendChat;
@@ -443,6 +453,7 @@ fetch('/app/api/catalog', { headers: { 'X-Init-Data': initData } })
   .then((r) => r.json())
   .then((d) => {
     data = d; update(); setUnread(d.support_unread || 0);
+    if (d.free_plugin) $('promoText').innerHTML = '<b>Награда ждёт!</b>Выберите любой плагин и нажмите «Забрать бесплатно»';
     if (new URLSearchParams(location.search).get('support')) return;
     const id = Number(new URLSearchParams(location.search).get('p'));
     const p = id && data.products.find((x) => x.id === id);

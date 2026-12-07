@@ -8,12 +8,12 @@ CREATE TABLE IF NOT EXISTS purchases (id INTEGER PRIMARY KEY AUTOINCREMENT, user
 
 CREATE INDEX IF NOT EXISTS idx_purchases_user ON purchases (user_id, product_id);
 
-CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, created_at INTEGER NOT NULL, ref_by INTEGER);
 
 CREATE TABLE IF NOT EXISTS admin_state (user_id INTEGER PRIMARY KEY, step TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}');
 
 /* Плагины на заказ */
-CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, username TEXT, core TEXT NOT NULL, version TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, description TEXT NOT NULL, budget TEXT NOT NULL, deadline TEXT NOT NULL, attachment TEXT, attachment_type TEXT, status TEXT NOT NULL DEFAULT 'new', price INTEGER, price_kzt INTEGER, charge_id TEXT, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, username TEXT, core TEXT NOT NULL, version TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, description TEXT NOT NULL, budget TEXT NOT NULL, deadline TEXT NOT NULL, attachment TEXT, attachment_type TEXT, status TEXT NOT NULL DEFAULT 'new', price INTEGER, price_kzt INTEGER, charge_id TEXT, promo INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 
 CREATE INDEX IF NOT EXISTS idx_orders_user ON orders (user_id);
 
@@ -75,3 +75,31 @@ CREATE TABLE IF NOT EXISTS support_links (
   user_id INTEGER NOT NULL,
   PRIMARY KEY (chat_id, message_id)
 );
+
+-- Бесплатный плагин за рассылку: скриншоты (проверяет админ) и награды
+CREATE TABLE IF NOT EXISTS promo_proofs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  file_id TEXT NOT NULL,
+  file_unique_id TEXT NOT NULL UNIQUE,
+  is_doc INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'review', -- review / ok / no
+  decided_by INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_promo_user ON promo_proofs (user_id, status);
+CREATE TABLE IF NOT EXISTS promo_rewards (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  kind TEXT NOT NULL, -- plugin / order
+  status TEXT NOT NULL DEFAULT 'ready', -- ready / used
+  product_id INTEGER,
+  order_id INTEGER,
+  created_at INTEGER NOT NULL,
+  used_at INTEGER,
+  UNIQUE (user_id, kind)
+);
+/* Обновление существующей базы для бесплатного плагина:
+   ALTER TABLE users ADD COLUMN ref_by INTEGER;
+   ALTER TABLE orders ADD COLUMN promo INTEGER NOT NULL DEFAULT 0;
+   и две таблицы выше */

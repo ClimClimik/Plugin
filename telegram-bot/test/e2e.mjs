@@ -169,7 +169,7 @@ try {
     assert.match(s.data[0], /\/app$/); // главная кнопка — каталог-приложение
     assert.equal(s.kb[0][0].text, '🛒 Открыть каталог');
     assert.ok(!s.data.some((d) => /^cat:/.test(d))); // старых разделов в меню нет
-    assert.deepEqual(s.data.slice(1), ['order', 'my', 'about', 'help']);
+    assert.deepEqual(s.data.slice(1), ['promo', 'order', 'my', 'about', 'help']);
   });
 
   await step('navigation edits the same photo message', async () => {
@@ -981,6 +981,71 @@ try {
     assert.match(textTo(FAN), /Шаг 1\/3/);
     await click(FAN, 'ord:cancel', { photo: false });
     await text(ADMIN, '/set 1 cat minigames');
+  });
+
+  await step('promo: screenshots for a free plugin and a free custom order', async () => {
+    const P = 3006;
+    await text(P, '/start r_2002');
+    assert.match(screen().caption, /Бесплатный плагин/);
+    assert.ok(isImg(screen().photo, 'promo'));
+    await click(P, 'promo:text', { photo: false });
+    assert.match(texts(), /start=r_3006/);
+    await click(P, 'promo:send', { photo: false });
+    await text(P, 'вот');
+    assert.match(texts(), /Нужен скриншот/);
+    const shot = async (n) => { await photoMsg(P, `SHOT_${n}`); return calls.find((c) => c.method === 'sendPhoto' && c.params.chat_id == ADMIN); };
+    const first = await shot(1);
+    assert.match(first.params.caption, /Скрин за бесплатный плагин #1/);
+    assert.deepEqual(first.params.reply_markup.inline_keyboard[0].map((b) => b.callback_data), ['pr_ok:1', 'pr_no:1']);
+    await photoMsg(P, 'SHOT_1');
+    assert.match(texts(), /уже отправлялся/);
+    await click(BUYER, 'pr_ok:1', { photo: false }); // не админ
+    assert.ok(!toChat(P).length);
+    await click(ADMIN, 'pr_no:1', { photo: false });
+    assert.match(textTo(P), /не засчитан/);
+    for (let i = 2; i <= 11; i++) await shot(i);
+    for (let i = 2; i <= 10; i++) await click(ADMIN, `pr_ok:${i}`, { photo: false });
+    assert.match(textTo(P), /засчитан: <b>9\/10<\/b>/);
+    await click(ADMIN, 'pr_ok:11', { photo: false });
+    assert.match(textTo(P), /10\/10[\s\S]*любой плагин ваш/);
+    await click(ADMIN, 'pr_ok:11', { photo: false });
+    assert.match(call('answerCallbackQuery').params.text, /уже засчитан/);
+    // забираем плагин
+    const c = await catalog(initData(user(P)));
+    assert.equal(c.free_plugin, true);
+    const tp = c.products.find((x) => x.title.startsWith('PSTeleport'));
+    await click(P, `p:${tp.id}:all:0`);
+    assert.equal(screen().data[0], `free:${tp.id}`);
+    await click(P, `free:${tp.id}`);
+    assert.match(call('sendDocument').params.caption, /PSTeleport/);
+    assert.equal(call('sendDocument').params.chat_id, P);
+    assert.match(textTo(ADMIN), /забрал бесплатно/);
+    assert.equal((await catalog(initData(user(P)))).products.find((x) => x.id === tp.id).owned, true);
+    const again = await action({ initData: initData(user(P)), id: 1, action: 'claim' });
+    assert.equal(again.ok, false);
+    // до 30 — бесплатный заказ
+    await click(P, 'promo:send', { photo: false });
+    for (let i = 12; i <= 27; i++) await shot(i);
+    assert.match(texts(), /На проверке уже 15/); // лимит скринов на проверке
+    for (let i = 12; i <= 26; i++) await click(ADMIN, `pr_ok:${i}`, { photo: false });
+    for (let i = 27; i <= 32; i++) await shot(i);
+    for (let i = 27; i <= 31; i++) await click(ADMIN, `pr_ok:${i}`, { photo: false });
+    assert.match(textTo(P), /30\/30[\s\S]*плагин на заказ бесплатно/);
+    await click(P, 'ord:new', { photo: false });
+    await click(P, 'ord:core:pm5', { photo: false });
+    await click(P, 'ord:ver:skip', { photo: false });
+    await text(P, 'Кейсы');
+    await text(P, 'Кейсы с наградами и анимацией открытия');
+    await click(P, 'ord:bud:b0', { photo: false });
+    await click(P, 'ord:dl:d1', { photo: false });
+    await click(P, 'ord:send', { photo: false });
+    assert.match(textTo(ADMIN), /Бесплатный заказ[\s\S]*deliver/);
+    assert.match(texts(), /бесплатный/);
+    await text(ADMIN, '/promo');
+    assert.match(texts(), /Участников: <b>1<\/b>[\s\S]*✅ 30[\s\S]*плагинов 1 · заказов 1[\s\S]*по личным ссылкам: 1/);
+    await click(P, 'promo');
+    assert.match(screen().caption, /✅ 10 скринов[\s\S]*✅ 30 скринов/);
+    assert.ok(!screen().data.includes('promo:send'));
   });
 
   // ── техподдержка ──
