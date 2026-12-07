@@ -2,7 +2,7 @@
    Комментарии только в стиле слэш-звёздочка: консоль D1 склеивает строки,
    и комментарии с двумя дефисами ломают запрос. */
 
-CREATE TABLE IF NOT EXISTS products (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL CHECK (platform IN ('pe', 'bedrock', 'both')), version TEXT NOT NULL DEFAULT '', price INTEGER NOT NULL CHECK (price >= 1), file_id TEXT NOT NULL, file_name TEXT NOT NULL DEFAULT '', photo_id TEXT, price_kzt INTEGER, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS products (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL CHECK (platform IN ('pe', 'bedrock', 'both')), version TEXT NOT NULL DEFAULT '', price INTEGER NOT NULL CHECK (price >= 1), file_id TEXT NOT NULL, file_name TEXT NOT NULL DEFAULT '', photo_id TEXT, price_kzt INTEGER, category TEXT NOT NULL DEFAULT 'other', active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
 
 CREATE TABLE IF NOT EXISTS purchases (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, product_id INTEGER NOT NULL, amount INTEGER NOT NULL, charge_id TEXT NOT NULL UNIQUE, refunded INTEGER NOT NULL DEFAULT 0, method TEXT NOT NULL DEFAULT 'stars', amount_kzt INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 
@@ -44,5 +44,6 @@ CREATE TABLE IF NOT EXISTS broadcasts (id INTEGER PRIMARY KEY AUTOINCREMENT, adm
    ALTER TABLE purchases ADD COLUMN method TEXT NOT NULL DEFAULT 'stars';
    ALTER TABLE purchases ADD COLUMN amount_kzt INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE orders ADD COLUMN price_kzt INTEGER;
+   ALTER TABLE products ADD COLUMN category TEXT NOT NULL DEFAULT 'other';
    и две таблицы выше: settings, kaspi_payments
    (если kaspi_payments уже создана: ALTER TABLE kaspi_payments ADD COLUMN order_id INTEGER;) */

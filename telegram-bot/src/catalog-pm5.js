@@ -15,6 +15,7 @@ const FOOTER = '\n\n📦 Установка: положите .phar в папк�
 export const PM5_PLUGINS = [
   {
     title: 'PSEconomy — Экономика и магазин',
+    category: 'economy',
     price: 150,
     fileName: 'PSEconomy_v1.0.0.phar',
     file: economyPhar,
@@ -31,6 +32,7 @@ export const PM5_PLUGINS = [
   },
   {
     title: 'PSTeleport — Дома, варпы, спавн',
+    category: 'teleport',
     price: 100,
     fileName: 'PSTeleport_v1.0.0.phar',
     file: teleportPhar,
@@ -45,6 +47,7 @@ export const PM5_PLUGINS = [
   },
   {
     title: 'PSRegions — Приват территорий',
+    category: 'protect',
     price: 150,
     fileName: 'PSRegions_v1.0.0.phar',
     file: regionsPhar,
@@ -60,6 +63,7 @@ export const PM5_PLUGINS = [
   },
   {
     title: 'PSEssentials — Наборы, ранги, чат',
+    category: 'essentials',
     price: 100,
     fileName: 'PSEssentials_v1.0.0.phar',
     file: essentialsPhar,

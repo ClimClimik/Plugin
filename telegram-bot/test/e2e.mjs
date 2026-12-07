@@ -42,6 +42,12 @@ function cryptoMock(req, res) {
 }
 const mock = http.createServer((req, res) => {
   if (req.url.startsWith('/crypto/')) return cryptoMock(req, res);
+  // Скачивание файла с серверов Telegram (обложки для мини-приложения)
+  if (req.url.startsWith('/file/')) {
+    calls.push({ method: 'FILE', params: { url: req.url } });
+    res.setHeader('content-type', 'application/octet-stream');
+    return res.end(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]));
+  }
   let body = '';
   req.on('data', (c) => (body += c));
   req.on('end', () => {
@@ -55,6 +61,8 @@ const mock = http.createServer((req, res) => {
       res.setHeader('content-type', 'application/json');
       return res.end(JSON.stringify({ ok: false, error_code: 403, description: 'Forbidden: bot was blocked by the user' }));
     }
+    if (method === 'getFile') return res.end(JSON.stringify({ ok: true, result: { file_id: params.file_id, file_path: `photos/${params.file_id}.jpg` } }));
+    if (method === 'createInvoiceLink') return res.end(JSON.stringify({ ok: true, result: `https://t.me/$invoice-${params.payload}` }));
     const result = { message_id: msgId++ };
     // Загрузка файла multipart: возвращаем file_id, как Telegram
     if (params.raw !== undefined && method === 'sendDocument') result.document = { file_id: `UPDOC_${result.message_id}` };
@@ -117,7 +125,7 @@ function screen() {
   assert.ok(c, 'no screen rendered');
   const p = c.params;
   return { method: c.method, photo: p.media?.media ?? p.photo, caption: p.media?.caption ?? p.caption,
-    kb: p.reply_markup.inline_keyboard, data: p.reply_markup.inline_keyboard.flat().map((b) => b.callback_data || b.url) };
+    kb: p.reply_markup.inline_keyboard, data: p.reply_markup.inline_keyboard.flat().map((b) => b.callback_data || b.url || b.web_app?.url) };
 }
 // Картинка бота: по ссылке (первый показ) или из кэша file_id (повторные)
 const isImg = (photo, name) => photo.includes(`/${name}.jpg?v=`) || photo === `TG_${name}`;
@@ -156,7 +164,8 @@ try {
     assert.match(s.photo, /\/banner\.jpg\?v=\d+$/); // первый показ — по ссылке
     assert.match(s.caption, /Привет, <b>Steve<\/b>/);
     assert.match(s.caption, /В каталоге: <b>0<\/b> плагинов/);
-    assert.deepEqual(s.data.slice(0, 3), ['cat:pe:0', 'cat:bedrock:0', 'cat:all:0']);
+    assert.match(s.data[0], /\/app$/); // первая кнопка открывает мини-приложение каталога
+    assert.deepEqual(s.data.slice(1, 4), ['cat:pe:0', 'cat:bedrock:0', 'cat:all:0']);
   });
 
   await step('navigation edits the same photo message', async () => {
@@ -795,6 +804,139 @@ try {
     await cron(); assert.ok(!call('copyMessage'));
   });
 
+  // ── мини-приложение каталога ──
+  const APP = `http://127.0.0.1:${BOT_PORT}/app`;
+  const initData = (u, { token = '123:TEST', age = 0 } = {}) => {
+    const p = new URLSearchParams({ query_id: 'Q1', user: JSON.stringify(u), auth_date: String(Math.floor(Date.now() / 1000) - age) });
+    const dcs = [...p.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => `${k}=${v}`).join('\n');
+    const secret = createHmac('sha256', 'WebAppData').update(token).digest();
+    p.set('hash', createHmac('sha256', secret).update(dcs).digest('hex'));
+    return p.toString();
+  };
+  const FAN = 4005;
+  const catalog = async (init) => {
+    calls = [];
+    const r = await fetch(`${APP}/api/catalog`, { headers: init ? { 'X-Init-Data': init } : {} });
+    assert.equal(r.status, 200);
+    return r.json();
+  };
+  const action = async (body) => {
+    calls = [];
+    const r = await fetch(`${APP}/api/action`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: r.status, ...(await r.json()) };
+  };
+
+  await step('mini app: page and public catalog', async () => {
+    const r = await fetch(APP);
+    assert.equal(r.status, 200);
+    assert.match(r.headers.get('content-type'), /text\/html/);
+    const html = await r.text();
+    assert.match(html, /telegram-web-app\.js/);
+    assert.match(html, /\/app\/api\/catalog/);
+    const c = await catalog();
+    assert.ok(c.products.length >= 5);
+    const eco = c.products.find((p) => p.title.startsWith('PSEconomy'));
+    assert.equal(eco.category, 'economy');
+    assert.equal(eco.price, 150);
+    assert.match(eco.img, /^\/app\/img\/\d+\?v=/);
+    assert.equal(c.products.find((p) => p.id === 1).category, 'other');
+    assert.ok(c.products.every((p) => !p.owned));
+    assert.equal(c.categories.protect, '🛡 Защита');
+    assert.equal(typeof c.payments.crypto, 'boolean');
+    assert.ok(!('file_id' in eco) && !('photo_id' in eco)); // file_id наружу не отдаём
+  });
+
+  await step('mini app: buy via Stars link, then owned and download', async () => {
+    const eco = (await catalog()).products.find((p) => p.title.startsWith('PSEconomy'));
+    const inv = await action({ initData: initData(user(FAN)), id: eco.id, action: 'invoice' });
+    assert.equal(inv.ok, true);
+    assert.equal(inv.link, `https://t.me/$invoice-p:${eco.id}`);
+    const p = call('createInvoiceLink').params;
+    assert.equal(p.currency, 'XTR');
+    assert.deepEqual(p.prices[0].amount, 150);
+    // оплата приходит в бота как обычно
+    await update({ message: { message_id: 9, from: user(FAN), chat: { id: FAN, type: 'private' },
+      successful_payment: { currency: 'XTR', total_amount: 150, invoice_payload: `p:${eco.id}`, telegram_payment_charge_id: 'APP_1' } } });
+    assert.equal(call('sendDocument').params.chat_id, FAN);
+    const mine = (await catalog(initData(user(FAN)))).products.filter((x) => x.owned).map((x) => x.id);
+    assert.deepEqual(mine, [eco.id]);
+    const again = await action({ initData: initData(user(FAN)), id: eco.id, action: 'invoice' });
+    assert.equal(again.ok, false);
+    assert.match(again.error, /уже купили/);
+    const dl = await action({ initData: initData(user(FAN)), id: eco.id, action: 'download' });
+    assert.equal(dl.ok, true);
+    assert.equal(call('sendDocument').params.chat_id, FAN);
+    assert.match(call('sendDocument').params.document, /^UPDOC_/);
+    const nope = await action({ initData: initData(user(FAN)), id: 1, action: 'download' });
+    assert.equal(nope.ok, false);
+    assert.ok(!call('sendDocument'));
+  });
+
+  await step('mini app: other payment methods open the card in chat', async () => {
+    const r = await action({ initData: initData(user(FAN)), id: 1, action: 'card' });
+    assert.equal(r.ok, true);
+    const s = screen();
+    assert.equal(s.method, 'sendPhoto');
+    assert.equal(calls.find((c) => c.method === 'sendPhoto').params.chat_id, FAN);
+    assert.match(s.caption, /SuperShop/);
+    assert.match(s.caption, /🧩 Другое/);
+  });
+
+  await step('mini app: forged or stale initData is rejected', async () => {
+    const forged = initData(user(FAN), { token: '999:FAKE' });
+    assert.equal((await action({ initData: forged, id: 1, action: 'invoice' })).status, 401);
+    assert.equal((await action({ initData: initData(user(FAN), { age: 2 * 86400 }), id: 1, action: 'invoice' })).status, 401);
+    // подмена пользователя в подписанных данных ломает подпись
+    const tampered = initData(user(FAN)).replace(encodeURIComponent(`"id":${FAN}`), encodeURIComponent('"id":1001'));
+    assert.equal((await action({ initData: tampered, id: 1, action: 'invoice' })).status, 401);
+    assert.equal((await action({ id: 1, action: 'invoice' })).status, 401);
+    assert.ok(!call('createInvoiceLink'));
+    const c = await catalog(forged);
+    assert.ok(c.products.every((p) => !p.owned));
+  });
+
+  await step('mini app: covers are proxied without exposing the bot token', async () => {
+    const eco = (await catalog()).products.find((p) => p.title.startsWith('PSEconomy'));
+    calls = [];
+    const r = await fetch(`http://127.0.0.1:${BOT_PORT}${eco.img}`);
+    assert.equal(r.status, 200);
+    assert.match(r.headers.get('content-type'), /image\/jpeg/);
+    assert.equal((await r.arrayBuffer()).byteLength, 7);
+    assert.match(call('getFile').params.file_id, /^UPPHOTO_/);
+    assert.match(call('FILE').params.url, /^\/file\/bot123:TEST\/photos\/UPPHOTO_/);
+    const plain = await fetch(`http://127.0.0.1:${BOT_PORT}/app/img/1`, { redirect: 'manual' });
+    assert.equal(plain.status, 302);
+    assert.match(plain.headers.get('location'), /\/banner\.jpg\?v=/);
+    assert.equal((await fetch(`http://127.0.0.1:${BOT_PORT}/app/img/999`)).status, 404);
+  });
+
+  await step('chat search: any text finds plugins', async () => {
+    await text(BUYER, 'приват');
+    let s = screen();
+    assert.match(s.caption, /Поиск: «приват»/);
+    assert.match(s.kb[0][0].text, /^PSRegions/);
+    assert.match(s.kb[0][0].callback_data, /^p:\d+:all:0$/);
+    await text(BUYER, 'ТЕЛЕПОРТ');
+    assert.match(screen().kb[0][0].text, /^PSTeleport/);
+    await text(BUYER, '/search экономика');
+    assert.match(screen().kb[0][0].text, /^PSEconomy/);
+    await text(BUYER, 'qwertyzzz');
+    assert.match(texts(), /ничего не нашлось/);
+    assert.match(screen().caption, /Выберите раздел/);
+  });
+
+  await step('admin sets plugin category', async () => {
+    await text(ADMIN, '/set 1 cat pvp'); assert.match(texts(), /обновлено/);
+    await text(ADMIN, '/set 1 cat nonsense'); assert.match(texts(), /Неверное значение/);
+    assert.equal((await catalog()).products.find((p) => p.id === 1).category, 'pvp');
+    await click(ADMIN, 'acat:1:minigames', { photo: false });
+    assert.equal((await catalog()).products.find((p) => p.id === 1).category, 'minigames');
+    await click(BUYER, 'acat:1:pvp', { photo: false }); // не админ
+    assert.equal((await catalog()).products.find((p) => p.id === 1).category, 'minigames');
+    await click(BUYER, 'p:1:all:0');
+    assert.match(screen().caption, /🎮 Мини-игры/);
+  });
+
   await step('security: old setup link is gone, webhook synced automatically', async () => {
     calls = [];
     assert.equal((await fetch(`http://127.0.0.1:${BOT_PORT}/setup?secret=${SECRET}`)).status, 410);
@@ -820,6 +962,10 @@ try {
     assert.ok(call('setMyDescription').params.description.length <= 512);
     assert.ok(call('setMyShortDescription').params.short_description.length <= 120);
     assert.ok(!call('setMyProfilePhoto'));
+    const menus = calls.filter((c) => c.method === 'setChatMenuButton');
+    assert.equal(menus[0].params.menu_button.type, 'web_app');
+    assert.match(menus[0].params.menu_button.web_app.url, /\/app$/);
+    assert.deepEqual(menus[1].params, { chat_id: ADMIN, menu_button: { type: 'commands' } });
     assert.match(calls.at(-1).params.text, /✅ Вебхук/);
   });
 
