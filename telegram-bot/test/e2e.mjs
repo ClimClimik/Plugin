@@ -795,10 +795,23 @@ try {
     await cron(); assert.ok(!call('copyMessage'));
   });
 
-  await step('/setup registers webhook and bot profile', async () => {
+  await step('security: old setup link is gone, webhook synced automatically', async () => {
     calls = [];
-    assert.equal((await fetch(`http://127.0.0.1:${BOT_PORT}/setup?secret=nope`)).status, 403);
-    await fetch(`http://127.0.0.1:${BOT_PORT}/setup?secret=${SECRET}`);
+    assert.equal((await fetch(`http://127.0.0.1:${BOT_PORT}/setup?secret=${SECRET}`)).status, 410);
+    assert.equal((await fetch(`http://127.0.0.1:${BOT_PORT}/setup?secret=${SECRET}&avatar=1`)).status, 410);
+    assert.equal(calls.length, 0);
+    // При старте (GET /) вебхук уже подключён — повторно не трогаем
+    await fetch(`http://127.0.0.1:${BOT_PORT}/`);
+    assert.ok(!call('setWebhook'));
+    // Неверный секрет той же длины и пустой — отклоняются
+    assert.equal(await update({ message: {} }, SECRET.replace(/.$/, 'x')), 403);
+    assert.equal(await update({ message: {} }, ''), 403);
+  });
+
+  await step('/setup command (admin only) registers webhook and bot profile', async () => {
+    await text(BUYER, '/setup');
+    assert.ok(!call('setWebhook'));
+    await text(ADMIN, '/setup');
     assert.equal(call('setWebhook').params.secret_token, SECRET);
     assert.match(call('setWebhook').params.url, /\/webhook$/);
     const cmds = calls.filter((c) => c.method === 'setMyCommands');
@@ -807,11 +820,11 @@ try {
     assert.ok(call('setMyDescription').params.description.length <= 512);
     assert.ok(call('setMyShortDescription').params.short_description.length <= 120);
     assert.ok(!call('setMyProfilePhoto'));
+    assert.match(calls.at(-1).params.text, /✅ Вебхук/);
   });
 
-  await step('/setup&avatar=1 uploads the avatar', async () => {
-    calls = [];
-    await fetch(`http://127.0.0.1:${BOT_PORT}/setup?secret=${SECRET}&avatar=1`);
+  await step('/setup avatar uploads the avatar', async () => {
+    await text(ADMIN, '/setup avatar');
     const raw = call('setMyProfilePhoto').params.raw;
     assert.match(raw, /attach:\/\/avatar/);
     assert.match(raw, /filename="avatar\.jpg"/);

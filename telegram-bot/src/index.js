@@ -63,6 +63,7 @@ const ADMIN_COMMANDS = [
   { command: 'broadcast', description: '📣 Рассылка' },
   { command: 'kaspi', description: '💳 Оплата Kaspi' },
   { command: 'crypto', description: '🪙 Оплата CryptoBot' },
+  { command: 'setup', description: '🔧 Обновить профиль бота' },
   { command: 'cancel', description: '✖️ Отменить действие' },
 ];
 
@@ -93,7 +94,7 @@ export default {
     }
 
     if (request.method === 'POST' && url.pathname === '/webhook') {
-      if (!env.WEBHOOK_SECRET || request.headers.get('X-Telegram-Bot-Api-Secret-Token') !== env.WEBHOOK_SECRET) {
+      if (!env.WEBHOOK_SECRET || !safeEqual(request.headers.get('X-Telegram-Bot-Api-Secret-Token'), env.WEBHOOK_SECRET)) {
         return new Response('forbidden', { status: 403 });
       }
       let update;
@@ -117,30 +118,55 @@ export default {
     }
 
     if (url.pathname === '/setup') {
-      if (!env.WEBHOOK_SECRET || url.searchParams.get('secret') !== env.WEBHOOK_SECRET) {
-        return new Response('forbidden', { status: 403 });
-      }
-      return Response.json(await setup(env, url));
+      // Раньше настройка шла по ссылке с секретом — теперь только командой /setup в боте (для админа)
+      return new Response('Gone: use the /setup command in the bot', { status: 410 });
     }
 
+    // Первый запуск: достаточно открыть адрес воркера — бот сам подключит вебхук
+    if (request.method === 'GET' && url.pathname === '/') await syncWebhook(env).catch((e) => console.error(e));
     return new Response('Minecraft plugin shop bot is running');
   },
 
-  // Таймер Cloudflare (раз в минуту): продолжает рассылку порциями
+  // Таймер Cloudflare (раз в минуту): подключает вебхук после смены секрета и продолжает рассылку порциями
   async scheduled(event, rawEnv, ctx) {
     const env = Object.assign(Object.create(rawEnv), { ORIGIN: rawEnv.PUBLIC_URL || '' });
-    ctx.waitUntil(runBroadcast(env, Number(env.BROADCAST_BATCH) || 40));
+    ctx.waitUntil((async () => {
+      await syncWebhook(env).catch((e) => console.error('webhook sync failed', e));
+      await runBroadcast(env, Number(env.BROADCAST_BATCH) || 38);
+    })());
   },
 };
 
-// Подключает вебхук и оформляет профиль бота (описание, команды, аватар).
-async function setup(env, url) {
-  const out = {};
-  out.webhook = await tg(env, 'setWebhook', {
+// Сравнение секретов за постоянное время (без подсказок по скорости ответа)
+function safeEqual(a, b) {
+  a = String(a ?? '');
+  b = String(b ?? '');
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < b.length; i++) diff |= (a.charCodeAt(i) || 0) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+// Подключает вебхук с текущим секретом, если он ещё не подключён (или force).
+// Благодаря этому секрет можно сменить в Cloudflare — бот сам переподключится за минуту.
+async function syncWebhook(env, force = false) {
+  if (!env.WEBHOOK_SECRET || !env.BOT_TOKEN || !env.ORIGIN) return null;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${env.WEBHOOK_SECRET}|${env.ORIGIN}`));
+  const hash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'webhook_hash'").first().catch(() => null);
+  if (!force && row?.value === hash) return null;
+  const r = await tg(env, 'setWebhook', {
     url: `${env.ORIGIN}/webhook`,
     secret_token: env.WEBHOOK_SECRET,
     allowed_updates: ['message', 'callback_query', 'pre_checkout_query'],
   });
+  if (r.ok) await setSetting(env, 'webhook_hash', hash);
+  return r;
+}
+
+// Оформляет профиль бота (описание, команды, аватар) и подключает вебхук. Вызывается админом: /setup
+async function setup(env, { avatar = false } = {}) {
+  const out = {};
+  out.webhook = await syncWebhook(env, true);
   out.commands = await tg(env, 'setMyCommands', { commands: USER_COMMANDS });
   for (const id of adminIds(env)) {
     out[`admin_commands_${id}`] = await tg(env, 'setMyCommands', {
@@ -150,8 +176,17 @@ async function setup(env, url) {
   out.description = await tg(env, 'setMyDescription', { description: BOT_DESCRIPTION.slice(0, 512) });
   out.short_description = await tg(env, 'setMyShortDescription', { short_description: BOT_SHORT_DESCRIPTION.slice(0, 120) });
   // Аватар ставится только по явному запросу: каждая установка добавляет фото в историю профиля
-  if (url.searchParams.get('avatar') === '1') out.avatar = await setAvatar(env);
+  if (avatar) out.avatar = await setAvatar(env);
   return out;
+}
+
+async function adminSetup(env, chatId, avatar) {
+  const out = await setup(env, { avatar });
+  const names = { webhook: 'Вебхук', commands: 'Меню команд', description: 'Описание', short_description: 'Краткое описание', avatar: 'Аватар' };
+  const lines = Object.entries(out).map(([k, r]) =>
+    `${r?.ok ? '✅' : '❌'} ${names[k] || 'Команды админа'}${r?.ok ? '' : `: ${esc(r?.description || 'ошибка')}`}`);
+  return send(env, chatId, `🔧 <b>Профиль бота обновлён</b>\n${LINE}\n${lines.join('\n')}` +
+    (avatar ? '' : '\n\nПоставить аватар: <code>/setup avatar</code> (каждый раз добавляет фото в историю профиля)'));
 }
 
 async function setAvatar(env) {
@@ -726,6 +761,7 @@ const ADMIN_HELP =
   '/invoice ID звёзды [тенге] — выставить счёт (тенге — для Kaspi, иначе по курсу)\n' +
   '/deliver ID — отправить готовый файл\n' +
   '/reject ID [причина] — отклонить\n\n' +
+  '/setup — обновить меню команд и описание бота (<code>/setup avatar</code> — и аватар)\n' +
   '/cancel — отменить текущее действие';
 
 const PLATFORM_KB = {
@@ -758,6 +794,7 @@ async function onAdminMessage(msg, text, env) {
         '(.phar, .zip, .mcpack, .mcaddon…).\n\n/cancel — отмена'));
     }
     if (cmd === '/products') return done(adminProducts(env, chatId));
+    if (cmd === '/setup') return done(adminSetup(env, chatId, /\bavatar\b/i.test(text)));
     if (cmd === '/import') return done(importPm5(env, chatId));
     if (cmd === '/stats') return done(adminStats(env, chatId));
     if (cmd === '/sales') return done(adminSales(env, chatId));
@@ -1856,7 +1893,7 @@ async function cryptoWebhook(request, env) {
   const candidates = [raw, JSON.stringify(body)];
   let valid = false;
   for (const text of candidates) {
-    if (hex(await crypto.subtle.sign('HMAC', key, enc.encode(text))) === signature) valid = true;
+    if (safeEqual(hex(await crypto.subtle.sign('HMAC', key, enc.encode(text))), signature)) valid = true;
   }
   if (!signature || !valid) return new Response('bad signature', { status: 401 });
   if (body.update_type === 'invoice_paid' && body.payload?.invoice_id) {
