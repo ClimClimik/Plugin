@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS crypto_invoices (invoice_id INTEGER PRIMARY KEY, user
 
 CREATE INDEX IF NOT EXISTS idx_crypto_user ON crypto_invoices (user_id, status);
 
+/* Рассылки: копия сообщения админа всем пользователям, отправляется порциями */
+CREATE TABLE IF NOT EXISTS broadcasts (id INTEGER PRIMARY KEY AUTOINCREMENT, admin_chat INTEGER NOT NULL, message_id INTEGER NOT NULL, with_button INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'sending', total INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, last_user_id INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, finished_at INTEGER);
+
 /* Если база создана старой версией (без photo_id), выполните один раз:
    ALTER TABLE products ADD COLUMN photo_id TEXT;
    CREATE TABLE IF NOT EXISTS media (key TEXT PRIMARY KEY, file_id TEXT NOT NULL);

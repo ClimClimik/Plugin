@@ -8,6 +8,10 @@ type = "Data"
 globs = ["**/*.jpg", "**/*.phar"]
 fallthrough = false
 
+# Таймер раз в минуту: продолжает рассылку порциями (бесплатный тариф — ~50 запросов за запуск)
+[triggers]
+crons = ["* * * * *"]
+
 [vars]
 # Telegram ID администраторов через запятую (узнать свой ID: @userinfobot)
 ADMIN_IDS = "123456789"

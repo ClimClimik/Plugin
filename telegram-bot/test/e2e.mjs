@@ -50,6 +50,11 @@ const mock = http.createServer((req, res) => {
     try { params = JSON.parse(body || '{}'); } catch { params = { raw: body }; }
     calls.push({ method, params });
     res.setHeader('content-type', 'application/json');
+    // Пользователь 3004 заблокировал бота
+    if (method === 'copyMessage' && params.chat_id == 3004) {
+      res.setHeader('content-type', 'application/json');
+      return res.end(JSON.stringify({ ok: false, error_code: 403, description: 'Forbidden: bot was blocked by the user' }));
+    }
     const result = { message_id: msgId++ };
     // Загрузка файла multipart: возвращаем file_id, как Telegram
     if (params.raw !== undefined && method === 'sendDocument') result.document = { file_id: `UPDOC_${result.message_id}` };
@@ -69,7 +74,8 @@ await new Promise((r) => mock.listen(MOCK_PORT, '127.0.0.1', r));
 rmSync(PERSIST, { recursive: true, force: true });
 execFileSync('npx', ['wrangler', 'd1', 'execute', 'mc-plugin-shop', '--local', '--persist-to', PERSIST, '--file=schema.sql'],
   { env, stdio: 'ignore' });
-const worker = spawn('npx', ['wrangler', 'dev', '--port', String(BOT_PORT), '--persist-to', PERSIST,
+const worker = spawn('npx', ['wrangler', 'dev', '--port', String(BOT_PORT), '--persist-to', PERSIST, '--test-scheduled',
+  '--var', 'BROADCAST_BATCH:1',
   '--var', `TG_API:http://127.0.0.1:${MOCK_PORT}`, '--var', 'BOT_TOKEN:123:TEST',
   '--var', `WEBHOOK_SECRET:${SECRET}`, '--var', `ADMIN_IDS:${ADMIN}`, '--var', 'BOT_USERNAME:test_shop_bot', '--var', 'SUPPORT_CONTACT:@support_test',
   '--var', `CRYPTO_PAY_TOKEN:${CRYPTO_TOKEN}`, '--var', `CRYPTO_PAY_API:http://127.0.0.1:${MOCK_PORT}/crypto`],
@@ -736,6 +742,57 @@ try {
     await text(ADMIN, '/import');
     assert.equal((calls.at(-1).params.text.match(/уже в каталоге/g) || []).length, 4);
     assert.ok(!calls.some((c) => c.params.raw !== undefined));
+  });
+
+  const cron = async () => {
+    calls = [];
+    await fetch(`http://127.0.0.1:${BOT_PORT}/__scheduled?cron=*+*+*+*+*`);
+    await new Promise((r) => setTimeout(r, 300)); // waitUntil
+  };
+
+  await step('broadcast: preview, first batch now, rest by timer, report', async () => {
+    await text(3003, '/start');
+    await text(3004, '/start');
+    await text(BUYER, '/broadcast');
+    assert.doesNotMatch(texts(), /Рассылка/);
+    await text(ADMIN, '/broadcast');
+    assert.match(texts(), /Получателей: <b>3<\/b>/);
+    await update({ message: { message_id: 777, from: user(ADMIN), chat: { id: ADMIN, type: 'private' }, text: '🔥 Новый плагин в каталоге!' } });
+    const pv = call('sendMessage').params;
+    assert.equal(pv.reply_to_message_id, 777);
+    assert.deepEqual(pv.reply_markup.inline_keyboard.map((r) => r[0].callback_data), ['bc:go', 'bc:gob', 'bc:cancel']);
+    await click(BUYER, 'bc:gob', { photo: false }); // не админ
+    assert.ok(!call('copyMessage'));
+    await click(ADMIN, 'bc:gob', { photo: false });
+    const first = calls.filter((c) => c.method === 'copyMessage');
+    assert.equal(first.length, 1);
+    assert.deepEqual(first[0].params, { chat_id: BUYER, from_chat_id: ADMIN, message_id: 777,
+      reply_markup: { inline_keyboard: [[{ text: '🛒 Открыть магазин', callback_data: 'home' }]] } });
+    assert.match(call('editMessageText').params.text, /запущена/);
+    await text(ADMIN, '/broadcast'); assert.match(texts(), /Идёт рассылка[\s\S]*Доставлено: <b>1<\/b>/);
+    await cron(); assert.equal(call('copyMessage').params.chat_id, 3003);
+    await cron(); assert.equal(call('copyMessage').params.chat_id, 3004); // заблокировал — считается недоставленным
+    await cron();
+    assert.ok(!call('copyMessage'));
+    const rep = call('sendMessage').params;
+    assert.equal(rep.chat_id, ADMIN);
+    assert.match(rep.text, /завершена[\s\S]*Доставлено: <b>2<\/b>[\s\S]*Не доставлено: 1/);
+    await cron(); assert.equal(calls.length, 0);
+  });
+
+  await step('broadcast: cancel and stop', async () => {
+    await text(ADMIN, '/broadcast');
+    await update({ message: { message_id: 778, from: user(ADMIN), chat: { id: ADMIN, type: 'private' }, photo: [{ file_id: 'P' }], caption: 'Скидки!' } });
+    await click(ADMIN, 'bc:cancel', { photo: false });
+    assert.match(call('editMessageText').params.text, /отменена/);
+    await click(ADMIN, 'bc:go', { photo: false });
+    assert.ok(!call('copyMessage'));
+    await text(ADMIN, '/broadcast');
+    await update({ message: { message_id: 779, from: user(ADMIN), chat: { id: ADMIN, type: 'private' }, text: 'Акция' } });
+    await click(ADMIN, 'bc:go', { photo: false });
+    assert.equal(call('copyMessage').params.reply_markup, undefined);
+    await text(ADMIN, '/broadcast stop'); assert.match(texts(), /остановлена. Отправлено: 1 из 3/);
+    await cron(); assert.ok(!call('copyMessage'));
   });
 
   await step('/setup registers webhook and bot profile', async () => {

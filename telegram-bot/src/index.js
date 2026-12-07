@@ -60,6 +60,7 @@ const ADMIN_COMMANDS = [
   { command: 'orders', description: '📝 Заказы плагинов' },
   { command: 'stats', description: '📊 Статистика' },
   { command: 'sales', description: '🧾 Последние продажи' },
+  { command: 'broadcast', description: '📣 Рассылка' },
   { command: 'kaspi', description: '💳 Оплата Kaspi' },
   { command: 'crypto', description: '🪙 Оплата CryptoBot' },
   { command: 'cancel', description: '✖️ Отменить действие' },
@@ -123,6 +124,12 @@ export default {
     }
 
     return new Response('Minecraft plugin shop bot is running');
+  },
+
+  // Таймер Cloudflare (раз в минуту): продолжает рассылку порциями
+  async scheduled(event, rawEnv, ctx) {
+    const env = Object.assign(Object.create(rawEnv), { ORIGIN: rawEnv.PUBLIC_URL || '' });
+    ctx.waitUntil(runBroadcast(env, Number(env.BROADCAST_BATCH) || 40));
   },
 };
 
@@ -391,6 +398,8 @@ async function onCallback(q, env) {
     notice = await deliver(env, chatId, q.from.id, Number(m[1]));
   } else if ((m = /^ap:(pe|bedrock|both)$/.exec(data)) && isAdmin(env, q.from.id)) {
     await adminPickPlatform(env, chatId, q.from.id, m[1]);
+  } else if (/^bc:/.test(data) && isAdmin(env, q.from.id)) {
+    notice = await onBroadcastCallback(q, env, data, chatId, msg);
   } else if (/^cr[a-z]*:/.test(data)) {
     notice = await onCryptoCallback(q, env, data, chatId);
   } else if (/^kp[a-z]*:/.test(data)) {
@@ -708,6 +717,7 @@ const ADMIN_HELP =
   '/stats — статистика\n' +
   '/sales — последние продажи\n' +
   '/refund ID_платежа — вернуть звёзды покупателю\n' +
+  '/broadcast — рассылка всем пользователям бота\n' +
   '/kaspi — оплата через Kaspi (настройка и проверка оплат)\n' +
   '/crypto — оплата криптой через @CryptoBot\n\n' +
   '<b>Заказы плагинов</b>\n' +
@@ -768,6 +778,7 @@ async function onAdminMessage(msg, text, env) {
         : `Пришлите картинку для «${esc(p.title)}» (лучше 1280×640) или «-», чтобы вернуть обложку раздела.`));
     }
     if (cmd === '/kaspi') return done(onAdminKaspiCommand(env, chatId, uid, text));
+    if (cmd === '/broadcast') return done(onAdminBroadcastCommand(env, chatId, uid, text));
     if (cmd === '/crypto') return done(onAdminCryptoCommand(env, chatId, text));
     if ((m = /^\/set\s+(\d+)\s+(\w+)\s+([\s\S]+)$/i.exec(text))) {
       return done(adminSet(env, chatId, Number(m[1]), m[2].toLowerCase(), m[3].trim()));
@@ -799,6 +810,8 @@ async function onAdminMessage(msg, text, env) {
     }
     case 'deliver':
       return done(adminDeliverOrder(env, chatId, uid, msg, d));
+    case 'bc_msg':
+      return done(broadcastPreview(env, chatId, uid, msg));
     case 'kaspi_qr': {
       if (text !== '-' && !photoId) return done(send(env, chatId, 'Пришлите QR-код картинкой (как фото) или «-», чтобы удалить. /cancel — отмена.'));
       await setSetting(env, 'kaspi_qr', photoId || null);
@@ -1948,4 +1961,109 @@ async function importPm5(env, chatId) {
   return send(env, chatId,
     `📦 <b>Импорт плагинов</b>\n${LINE}\n${lines.join('\n')}\n\n` +
     'Цены меняются командой <code>/set ID price 120</code>, тенге — <code>/set ID kzt 1000</code>. Все плагины: /products');
+}
+
+// ───────────────────────────── Рассылка ─────────────────────────────
+// Сообщение админа копируется всем пользователям (copyMessage — без пометки «переслано»).
+// Бесплатный Cloudflare разрешает ~50 запросов за запуск, поэтому рассылка идёт порциями:
+// первая — сразу, остальные — по таймеру раз в минуту.
+
+const BROADCAST_BUTTON = { inline_keyboard: [[btn('🛒 Открыть магазин', 'home')]] };
+const recipientsCount = async (env, adminChat) =>
+  (await env.DB.prepare('SELECT COUNT(*) AS n FROM users WHERE id != ?').bind(adminChat).first()).n;
+const activeBroadcast = (env) =>
+  env.DB.prepare("SELECT * FROM broadcasts WHERE status = 'sending' ORDER BY id LIMIT 1").first();
+
+async function onAdminBroadcastCommand(env, chatId, uid, text) {
+  const sub = (text.trim().split(/\s+/)[1] || '').toLowerCase();
+  const b = await activeBroadcast(env);
+  if (sub === 'stop') {
+    if (!b) return send(env, chatId, 'Активной рассылки нет.');
+    await env.DB.prepare("UPDATE broadcasts SET status = 'cancelled', finished_at = ? WHERE id = ?").bind(now(), b.id).run();
+    return send(env, chatId, `⏹ Рассылка #${b.id} остановлена. Отправлено: ${b.sent} из ${b.total}.`);
+  }
+  if (b) {
+    return send(env, chatId,
+      `📣 <b>Идёт рассылка #${b.id}</b>\n${LINE}\n✅ Доставлено: <b>${b.sent}</b>\n🚫 Не доставлено: ${b.failed}\n` +
+      `📊 Всего: ${b.total}\n\nОстановить: /broadcast stop`);
+  }
+  const n = await recipientsCount(env, chatId);
+  await setState(env, uid, 'bc_msg');
+  return send(env, chatId,
+    `📣 <b>Рассылка</b>\n${LINE}\nПолучателей: <b>${n}</b>\n\n` +
+    'Пришлите сообщение, которое получат все пользователи: текст, фото, видео или файл с подписью. ' +
+    'Форматирование и эмодзи сохранятся.\n\n/cancel — отмена');
+}
+
+async function broadcastPreview(env, chatId, uid, msg) {
+  await setState(env, uid, 'bc_confirm', { mid: msg.message_id });
+  const n = await recipientsCount(env, chatId);
+  return send(env, chatId,
+    `☝️ Так сообщение увидят пользователи.\n\nПолучателей: <b>${n}</b>. Отправляем?`, {
+      reply_to_message_id: msg.message_id,
+      reply_markup: { inline_keyboard: [
+        [btn('📤 Отправить', 'bc:go')],
+        [btn('📤 Отправить + кнопка «Открыть магазин»', 'bc:gob')],
+        [btn('✖️ Отмена', 'bc:cancel')],
+      ] },
+    });
+}
+
+async function onBroadcastCallback(q, env, data, chatId, msg) {
+  const state = await getState(env, q.from.id);
+  const close = (text) => (msg ? tg(env, 'editMessageText', { chat_id: chatId, message_id: msg.message_id, text, parse_mode: 'HTML' }) : null);
+  if (data === 'bc:cancel') {
+    await clearState(env, q.from.id);
+    await close('✖️ Рассылка отменена.');
+    return undefined;
+  }
+  if (state?.step !== 'bc_confirm') return 'Это действие уже неактуально. Начните заново: /broadcast';
+  if (await activeBroadcast(env)) return 'Уже идёт другая рассылка. Статус: /broadcast';
+  await clearState(env, q.from.id);
+  const total = await recipientsCount(env, chatId);
+  const r = await env.DB.prepare(
+    `INSERT INTO broadcasts (admin_chat, message_id, with_button, total, created_at) VALUES (?, ?, ?, ?, ?)`,
+  ).bind(chatId, state.data.mid, data === 'bc:gob' ? 1 : 0, total, now()).run();
+  await close(`📣 <b>Рассылка #${r.meta.last_row_id} запущена</b> — ${total} получателей.\n` +
+    'Отправляем порциями, примерно 40 человек в минуту. Когда закончим — пришлю итог.\nСтатус: /broadcast · стоп: /broadcast stop');
+  // Первая порция — сразу (часть лимита запросов этого запуска уже потрачена)
+  await runBroadcast(env, Math.min(20, Number(env.BROADCAST_BATCH) || 20));
+  return undefined;
+}
+
+async function runBroadcast(env, limit) {
+  const b = await activeBroadcast(env);
+  if (!b) return;
+  // Блокировка, чтобы таймер и первая порция не отправили одно и то же дважды
+  const lock = await env.DB.prepare('UPDATE broadcasts SET locked_until = ? WHERE id = ? AND locked_until < ?')
+    .bind(now() + 50, b.id, now()).run();
+  if (!lock.meta.changes) return;
+
+  const { results } = await env.DB.prepare('SELECT id FROM users WHERE id > ? AND id != ? ORDER BY id LIMIT ?')
+    .bind(b.last_user_id, b.admin_chat, limit).all();
+  let { sent, failed } = b;
+  let cursor = b.last_user_id;
+  let throttled = false;
+  for (const u of results) {
+    const r = await tg(env, 'copyMessage', {
+      chat_id: u.id, from_chat_id: b.admin_chat, message_id: b.message_id,
+      ...(b.with_button ? { reply_markup: BROADCAST_BUTTON } : {}),
+    });
+    if (!r.ok && r.error_code === 429) {
+      throttled = true; // Telegram просит притормозить — продолжим со следующей порцией
+      break;
+    }
+    if (r.ok) sent++;
+    else failed++; // чаще всего пользователь заблокировал бота
+    cursor = u.id;
+  }
+  const finished = !throttled && results.length < limit;
+  await env.DB.prepare(
+    `UPDATE broadcasts SET last_user_id = ?, sent = ?, failed = ?, locked_until = 0, status = ?, finished_at = ? WHERE id = ?`,
+  ).bind(cursor, sent, failed, finished ? 'done' : 'sending', finished ? now() : null, b.id).run();
+  if (finished) {
+    await send(env, b.admin_chat,
+      `✅ <b>Рассылка #${b.id} завершена</b>\n${LINE}\n📬 Доставлено: <b>${sent}</b>\n` +
+      `🚫 Не доставлено: ${failed}${failed ? ' (заблокировали бота или удалили аккаунт)' : ''}`);
+  }
 }
