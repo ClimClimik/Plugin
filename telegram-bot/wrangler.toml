@@ -5,7 +5,7 @@ compatibility_date = "2026-11-01"
 # Картинки бота (аватар, баннеры) из public/ встраиваются в код воркера
 [[rules]]
 type = "Data"
-globs = ["**/*.jpg"]
+globs = ["**/*.jpg", "**/*.phar"]
 fallthrough = false
 
 [vars]

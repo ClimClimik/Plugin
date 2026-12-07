@@ -51,6 +51,9 @@ const mock = http.createServer((req, res) => {
     calls.push({ method, params });
     res.setHeader('content-type', 'application/json');
     const result = { message_id: msgId++ };
+    // Загрузка файла multipart: возвращаем file_id, как Telegram
+    if (params.raw !== undefined && method === 'sendDocument') result.document = { file_id: `UPDOC_${result.message_id}` };
+    if (params.raw !== undefined && method === 'sendPhoto') result.photo = [{ file_id: 's' }, { file_id: `UPPHOTO_${result.message_id}` }];
     // Как настоящий Telegram: на отправку фото возвращаем file_id (для картинок бота — TG_<имя>)
     const media = params.photo ?? params.media?.media;
     if (typeof media === 'string') {
@@ -694,6 +697,29 @@ try {
     await text(BUYER, '/start');
     await text(BUYER, 'опять текст');
     assert.match(screen().caption, /Выберите раздел/);
+  });
+
+  await step('/import adds ready PocketMine plugins once', async () => {
+    await text(BUYER, '/import');
+    assert.ok(!calls.some((c) => c.method === 'sendDocument'));
+    await text(ADMIN, '/import');
+    const uploads = calls.filter((c) => c.params.raw !== undefined);
+    assert.equal(uploads.length, 8); // 4 файла + 4 обложки
+    assert.ok(uploads.some((c) => /filename="PSRegions_v1\.0\.0\.phar"/.test(c.params.raw)));
+    assert.equal(calls.filter((c) => c.method === 'deleteMessage').length, 8);
+    const report = calls.at(-1).params.text;
+    assert.equal((report.match(/✅/g) || []).length, 4);
+    assert.match(report, /PSEconomy — Экономика и магазин — 150 ⭐/);
+    const id = Number(/✅ #(\d+) PSTeleport/.exec(report)[1]);
+    await click(BUYER, `p:${id}:pe:0`);
+    assert.match(screen().photo, /^UPPHOTO_/);
+    assert.match(screen().caption, /PSTeleport/);
+    assert.match(screen().caption, /PE \+ Bedrock/);
+    await click(BUYER, 'buy:' + id);
+    assert.equal(call('sendInvoice').params.prices[0].amount, 100);
+    await text(ADMIN, '/import');
+    assert.equal((calls.at(-1).params.text.match(/уже в каталоге/g) || []).length, 4);
+    assert.ok(!calls.some((c) => c.params.raw !== undefined));
   });
 
   await step('/setup registers webhook and bot profile', async () => {

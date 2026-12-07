@@ -11,6 +11,7 @@ import bedrockJpg from '../public/bedrock.jpg';
 import avatarJpg from '../public/avatar.jpg';
 
 import orderJpg from '../public/order.jpg';
+import { PM5_PLUGINS } from './catalog-pm5.js';
 
 const IMAGES = { banner: bannerJpg, pe: peJpg, bedrock: bedrockJpg, avatar: avatarJpg, order: orderJpg };
 const ASSET_VERSION = 1; // увеличьте после замены картинок в public/, чтобы Telegram их перекачал
@@ -663,7 +664,8 @@ const ADMIN_HELP =
   '   пример: <code>/set 3 price 150</code>\n' +
   '/photo ID — сменить картинку карточки\n' +
   '/update ID — загрузить новую версию файла\n' +
-  '/hide ID · /show ID — скрыть / вернуть в каталог\n\n' +
+  '/hide ID · /show ID — скрыть / вернуть в каталог\n' +
+  '/import — добавить готовые плагины PocketMine-MP 5 (PSEconomy, PSTeleport, PSRegions, PSEssentials)\n\n' +
   '<b>Продажи</b>\n' +
   '/stats — статистика\n' +
   '/sales — последние продажи\n' +
@@ -708,6 +710,7 @@ async function onAdminMessage(msg, text, env) {
         '(.phar, .zip, .mcpack, .mcaddon…).\n\n/cancel — отмена'));
     }
     if (cmd === '/products') return done(adminProducts(env, chatId));
+    if (cmd === '/import') return done(importPm5(env, chatId));
     if (cmd === '/stats') return done(adminStats(env, chatId));
     if (cmd === '/sales') return done(adminSales(env, chatId));
     if ((m = /^\/(hide|show)\s+(\d+)$/i.exec(text))) {
@@ -1860,4 +1863,51 @@ async function onAdminCryptoCommand(env, chatId, text) {
     '/crypto rate 8 — курс: тенге за 1 ⭐\n' +
     '/crypto assets USDT,TON — какие монеты принимать (all — все)\n' +
     '<code>/set ID kzt 2000</code> — своя цена плагина в тенге');
+}
+
+// ───────────────────────────── Импорт готовых плагинов ─────────────────────────────
+
+// Загружает файл в Telegram (в чат админа), возвращает ответ Bot API
+async function tgUpload(env, method, chatId, field, data, filename, type) {
+  const form = new FormData();
+  form.append('chat_id', String(chatId));
+  form.append('disable_notification', 'true');
+  form.append(field, new Blob([data], { type }), filename);
+  const base = env.TG_API || 'https://api.telegram.org';
+  const r = await fetch(`${base}/bot${env.BOT_TOKEN}/${method}`, { method: 'POST', body: form });
+  return r.json().catch(() => ({ ok: false, description: `HTTP ${r.status}` }));
+}
+
+async function importPm5(env, chatId) {
+  await send(env, chatId, '⏳ Загружаю плагины…');
+  const lines = [];
+  for (const pl of PM5_PLUGINS) {
+    const exists = await env.DB.prepare('SELECT id FROM products WHERE title = ?').bind(pl.title).first();
+    if (exists) {
+      lines.push(`⏭ #${exists.id} ${esc(pl.title)} — уже в каталоге`);
+      continue;
+    }
+    const doc = await tgUpload(env, 'sendDocument', chatId, 'document', pl.file, pl.fileName, 'application/octet-stream');
+    const pic = await tgUpload(env, 'sendPhoto', chatId, 'photo', pl.cover, 'cover.jpg', 'image/jpeg');
+    const fileId = doc.ok ? doc.result?.document?.file_id : null;
+    const photoId = pic.ok && pic.result?.photo?.length ? pic.result.photo[pic.result.photo.length - 1].file_id : null;
+    // Служебные сообщения с файлами больше не нужны — file_id остаётся рабочим
+    for (const r of [doc, pic]) {
+      if (r.ok) await tg(env, 'deleteMessage', { chat_id: chatId, message_id: r.result.message_id });
+    }
+    if (!fileId) {
+      lines.push(`❌ ${esc(pl.title)} — не удалось загрузить файл: ${esc(doc.description || '')}`);
+      continue;
+    }
+    const r = await env.DB.prepare(
+      `INSERT INTO products (title, description, platform, version, price, file_id, file_name, photo_id, created_at)
+       VALUES (?, ?, 'both', '1.0.0', ?, ?, ?, ?, ?)`,
+    ).bind(pl.title, pl.description, pl.price, fileId, pl.fileName, photoId, now()).run();
+    const id = r.meta.last_row_id;
+    const link = env.BOT_USERNAME ? ` · <a href="https://t.me/${env.BOT_USERNAME}?start=p_${id}">ссылка</a>` : '';
+    lines.push(`✅ #${id} ${esc(pl.title)} — ${pl.price} ⭐${link}`);
+  }
+  return send(env, chatId,
+    `📦 <b>Импорт плагинов</b>\n${LINE}\n${lines.join('\n')}\n\n` +
+    'Цены меняются командой <code>/set ID price 120</code>, тенге — <code>/set ID kzt 1000</code>. Все плагины: /products');
 }
