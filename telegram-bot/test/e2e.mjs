@@ -164,8 +164,10 @@ try {
     assert.match(s.photo, /\/banner\.jpg\?v=\d+$/); // первый показ — по ссылке
     assert.match(s.caption, /Привет, <b>Steve<\/b>/);
     assert.match(s.caption, /В каталоге: <b>0<\/b> плагинов/);
-    assert.match(s.data[0], /\/app$/); // первая кнопка открывает мини-приложение каталога
-    assert.deepEqual(s.data.slice(1, 4), ['cat:pe:0', 'cat:bedrock:0', 'cat:all:0']);
+    assert.match(s.data[0], /\/app$/); // главная кнопка — каталог-приложение
+    assert.equal(s.kb[0][0].text, '🛒 Открыть каталог');
+    assert.ok(!s.data.some((d) => /^cat:/.test(d))); // старых разделов в меню нет
+    assert.deepEqual(s.data.slice(1), ['order', 'my', 'about', 'help']);
   });
 
   await step('navigation edits the same photo message', async () => {
@@ -191,13 +193,13 @@ try {
 
   await step('old bottom-keyboard buttons still work', async () => {
     await text(BUYER, '🛒 Каталог');
-    assert.match(screen().caption, /Выберите раздел/);
+    assert.match(screen().caption, /Открыть каталог|поиск, категории/);
   });
 
   await step('non-admin cannot use /add', async () => {
     await text(BUYER, '/add');
     assert.doesNotMatch(texts(), /Шаг/);
-    assert.match(screen().caption, /Выберите раздел/);
+    assert.match(screen().caption, /Открыть каталог|поиск, категории/);
   });
 
   await step('admin adds a plugin with the wizard', async () => {
@@ -236,7 +238,9 @@ try {
     assert.match(s.caption, /Версия: <b>1\.0<\/b>/);
     assert.match(s.caption, /<blockquote expandable>/);
     assert.ok(visible(s.caption) <= 1024, `caption too long: ${visible(s.caption)}`);
-    assert.deepEqual(s.data, ['buy:1', 'desc:1', 'cat:pe:0', 'home']);
+    assert.deepEqual(s.data.slice(0, 2), ['buy:1', 'desc:1']);
+    assert.match(s.data[2], /\/app$/);
+    assert.equal(s.data[3], 'home');
   });
 
   await step('full description opens and closes', async () => {
@@ -453,7 +457,7 @@ try {
     await click(BUYER, 'kp:1');
     await text(BUYER, '✖️ Отмена'); assert.match(texts(), /Оплата отменена/);
     await text(BUYER, 'просто текст');
-    assert.match(screen().caption, /Выберите раздел/);
+    assert.match(screen().caption, /Открыть каталог|поиск, категории/);
     await text(ADMIN, '/kaspi mode qr');
     await click(BUYER, 'kp:1');
     await click(BUYER, 'kp:cancel');
@@ -593,7 +597,7 @@ try {
     assert.deepEqual(adminMsg.params.reply_markup.inline_keyboard[0].map((b) => b.callback_data), ['ord_a:1', 'ord_r:1']);
     assert.equal(call('sendPhoto').params.photo, 'SCREENSHOT');
     await text(BUYER, 'после заявки'); // анкета закрыта — обычное меню
-    assert.match(screen().caption, /Выберите раздел/);
+    assert.match(screen().caption, /Открыть каталог|поиск, категории/);
   });
 
   await step('custom order: admin accepts, chats, invoices', async () => {
@@ -723,11 +727,11 @@ try {
     await click(BUYER, 'ord:cancel', { photo: false });
     assert.match(texts(), /Заявка отменена/);
     await text(BUYER, 'текст после отмены');
-    assert.match(screen().caption, /Выберите раздел/);
+    assert.match(screen().caption, /Открыть каталог|поиск, категории/);
     await click(BUYER, 'ord:new');
     await text(BUYER, '/start');
     await text(BUYER, 'опять текст');
-    assert.match(screen().caption, /Выберите раздел/);
+    assert.match(screen().caption, /Открыть каталог|поиск, категории/);
   });
 
   await step('/import adds ready PocketMine plugins once', async () => {
@@ -922,7 +926,7 @@ try {
     assert.match(screen().kb[0][0].text, /^PSEconomy/);
     await text(BUYER, 'qwertyzzz');
     assert.match(texts(), /ничего не нашлось/);
-    assert.match(screen().caption, /Выберите раздел/);
+    assert.match(screen().caption, /Открыть каталог|поиск, категории/);
   });
 
   await step('admin sets plugin category', async () => {

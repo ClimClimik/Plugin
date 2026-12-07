@@ -495,11 +495,9 @@ async function showHome(env, chatId, msg, from) {
     (methods.length > 1 ? `💳 Оплата: ${methods.join(', ')}\n` : '⭐ Оплата Telegram Stars прямо в чате\n') +
     '♻️ Обновления купленных плагинов — бесплатно\n\n' +
     `🧩 В каталоге: <b>${n}</b> ${plural(n, 'плагин', 'плагина', 'плагинов')}\n\n` +
-    'Выберите раздел 👇';
+    '🔎 В каталоге — поиск, категории и фильтры PE / Bedrock 👇';
   return render(env, chatId, msg, image(env, 'banner'), caption, [
-    [appButton(env, '🔎 Каталог с поиском')],
-    [btn('📱 Pocket Edition', 'cat:pe:0'), btn('🧱 Bedrock Edition', 'cat:bedrock:0')],
-    [btn('🧩 Все плагины', 'cat:all:0')],
+    [appButton(env, '🛒 Открыть каталог')],
     [btn('🛠 Плагин на заказ', 'order')],
     [btn('📦 Мои покупки', 'my'), btn('ℹ️ О нас', 'about')],
     [btn('🆘 Помощь', 'help')],
@@ -575,7 +573,7 @@ async function showProduct(env, chatId, msg, userId, id, platform, page) {
   if (kzt) kb.push([btn(`💳 Kaspi · ${fmtKzt(kzt)}`, `kp:${id}`)]);
   if (cryptoKzt) kb.push([btn(`🪙 Криптой · ${fmtKzt(cryptoKzt)}`, `cr:${id}`)]);
   if (truncated) kb.push([btn('📖 Полное описание', `desc:${id}`)]);
-  kb.push([btn('⬅️ Назад', `cat:${platform}:${page}`), btn('🏠 Меню', 'home')]);
+  kb.push([appButton(env, '🛒 Каталог'), btn('🏠 Меню', 'home')]);
   return render(env, chatId, msg, productImage(env, p), caption, kb);
 }
 
@@ -600,7 +598,7 @@ async function showMyPurchases(env, chatId, msg, userId) {
     for (const p of results) kb.push([btn(`📥 ${p.title}${p.version ? ` · v${p.version}` : ''}`, `dl:${p.id}`)]);
   } else {
     caption += 'Здесь пока пусто.\n\nЗагляните в каталог — там есть что поставить на сервер 👀';
-    kb.push([btn('🛒 Открыть каталог', 'cat:all:0')]);
+    kb.push([appButton(env, '🛒 Открыть каталог')]);
   }
   kb.push([btn('🏠 Меню', 'home')]);
   return render(env, chatId, msg, image(env, 'banner'), caption, kb);
@@ -657,7 +655,7 @@ async function showAbout(env, chatId, msg) {
     '⚙️ Всё настраивается в config.yml, всё на русском\n' +
     `💬 Живая поддержка: ${esc(support(env))} — поможем установить и настроить\n\n` +
     '🛠 Нужен свой плагин? Напишем под ваш сервер.';
-  const kb = [[btn('🛒 Каталог', 'cat:all:0'), btn('🛠 Плагин на заказ', 'order')]];
+  const kb = [[appButton(env, '🛒 Каталог'), btn('🛠 Плагин на заказ', 'order')]];
   const contact = support(env);
   if (/^@\w{4,}$/.test(contact)) kb.push([{ text: '✍️ Написать нам', url: `https://t.me/${contact.slice(1)}` }]);
   kb.push([btn('📄 Условия', 'terms'), btn('🏠 Меню', 'home')]);
