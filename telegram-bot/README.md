@@ -84,9 +84,7 @@ Telegram-бот для продажи плагинов (PocketMine-MP, аддо�
 ```sql
 ALTER TABLE products ADD COLUMN photo_id TEXT; CREATE TABLE IF NOT EXISTS media (key TEXT PRIMARY KEY, file_id TEXT NOT NULL);
 ```
-И для заказов — блок `CREATE TABLE IF NOT EXISTS orders …` из `schema.sql`.
-```sql
-```
+И для заказов — строки `CREATE TABLE IF NOT EXISTS orders …` и `CREATE INDEX … idx_orders_user …` из `schema.sql`.
 
 ## Деньги
 
