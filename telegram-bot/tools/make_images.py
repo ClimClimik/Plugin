@@ -140,19 +140,16 @@ def banner(name, title, subtitle, c1, c2, accent, cubes, tag=None):
 
 
 def avatar():
+    """Аватар: пирамида из трёх блоков (трава, золото, алмаз) на тёмно-фиолетовом фоне."""
     s = 640
-    img = background(s, s, (28, 34, 64), (12, 14, 30), seed=7, grid=40)
-    glow(img, 320, 330, 230, (110, 220, 120), 110)
-    cube(img, 320, 330, 210, 'grass', seed=3, n=8)
-    # золотой «ценник»-звезда
-    glow(img, 470, 470, 70, (255, 210, 80), 140)
-    star = [(0, -5), (1, -2), (4, -2), (2, 0), (3, 4), (0, 2), (-3, 4), (-2, 0), (-4, -2), (-1, -2)]
-    k = 15
-    pts = [(470 + x * k, 470 + y * k) for x, y in star]
-    d = ImageDraw.Draw(img)
-    d.polygon([(x + 6, y + 6) for x, y in pts], fill=(60, 40, 10, 255))
-    d.polygon(pts, fill=(255, 205, 60, 255), outline=(255, 245, 190, 255))
-    img.convert('RGB').save(os.path.join(OUT, 'avatar.jpg'), quality=92)
+    img = background(s, s, (40, 26, 72), (12, 10, 28), seed=11, grid=40)
+    glow(img, 320, 320, 260, (170, 120, 255), 120)
+    size, cx, cy = 118, 320, 335
+    k = 0.866 * size
+    cube(img, cx, cy - size, size, 'grass', seed=7)          # верхний
+    cube(img, cx - k, cy + size / 2, size, 'gold', seed=5)    # передний левый
+    cube(img, cx + k, cy + size / 2, size, 'gem', seed=6)     # передний правый
+    img.convert('RGB').save(os.path.join(OUT, 'avatar.jpg'), quality=93)
 
 
 if __name__ == '__main__':
