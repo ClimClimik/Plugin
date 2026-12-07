@@ -1,0 +1,103 @@
+# ── PSEssentials ── настройки
+# Плейсхолдеры: {name} — ник, {online} — игроков онлайн, {max} — слотов, {total} — всего игроков, {server} — название сервера
+
+prefix: "§l§d[§5Сервер§d]§r "
+
+# ── Вход и выход ──
+join:
+  message: "§8[§a+§8] §f{name}"
+  quit-message: "§8[§c-§8] §f{name}"
+  # Сообщение всем, когда игрок зашёл впервые
+  first-join-broadcast: "§d» §fПоприветствуйте нового игрока §e{name}§f! Он уже §e{total}§f-й на сервере."
+  # Титр на экране при входе
+  title: "§l§6Добро пожаловать!"
+  subtitle: "§fРады видеть, §e{name}"
+  # Сообщения в чат только зашедшему игроку
+  welcome:
+    - "§7§m------------------------------"
+    - "§fПривет, §e{name}§f! Онлайн: §a{online}§7/§a{max}"
+    - "§fНаборы: §e/kit §8| §fРанги: §e/ranks"
+    - "§7§m------------------------------"
+  # Набор, который выдаётся при первом входе ("" — не выдавать)
+  first-join-kit: "start"
+
+# ── Чат ──
+chat:
+  # Минимум секунд между сообщениями (0 — без ограничения)
+  cooldown: 2
+  cooldown-message: "§cНе так быстро! Подождите немного."
+
+# ── Ранги ──
+# chat — формат сообщения ({name}, {message}), nametag — надпись над головой
+ranks:
+  default: "player"
+  list:
+    player:
+      display: "§7Игрок"
+      chat: "§7{name} §8» §f{message}"
+      nametag: "§7{name}"
+    vip:
+      display: "§6VIP"
+      chat: "§6[VIP] §e{name} §8» §f{message}"
+      nametag: "§6[VIP]\n§e{name}"
+    moder:
+      display: "§9Модератор"
+      chat: "§9[Модер] §b{name} §8» §f{message}"
+      nametag: "§9[Модер]\n§b{name}"
+    admin:
+      display: "§cАдмин"
+      chat: "§c[Админ] §e{name} §8» §f{message}"
+      nametag: "§c[Админ]\n§e{name}"
+
+# ── Наборы (/kit) ──
+# permission — право для набора ("" — для всех)
+# cooldown — секунд до повторного получения (0 — без ограничения, -1 — только один раз)
+# items: id — название предмета (как в /give), count, name — своё название,
+#        enchantments — зачарования, slot — надеть в слот: helmet, chestplate, leggings, boots
+kits:
+  start:
+    display: "§aСтартовый"
+    icon: "textures/items/wood_sword"
+    permission: ""
+    cooldown: -1
+    items:
+      - { id: "stone_sword", count: 1, name: "§aМеч новичка" }
+      - { id: "stone_pickaxe", count: 1 }
+      - { id: "stone_axe", count: 1 }
+      - { id: "bread", count: 16 }
+      - { id: "torch", count: 16 }
+      - { id: "leather_chestplate", count: 1, slot: "chestplate" }
+  daily:
+    display: "§eЕжедневный"
+    icon: "textures/items/apple"
+    permission: ""
+    cooldown: 86400
+    items:
+      - { id: "cooked_beef", count: 16 }
+      - { id: "iron_ingot", count: 8 }
+      - { id: "experience_bottle", count: 8 }
+  vip:
+    display: "§6VIP"
+    icon: "textures/items/diamond_sword"
+    permission: "psessentials.kit.vip"
+    cooldown: 43200
+    items:
+      - { id: "diamond_sword", count: 1, name: "§6Меч VIP", enchantments: { sharpness: 2, unbreaking: 1 } }
+      - { id: "iron_helmet", count: 1, slot: "helmet", enchantments: { protection: 1 } }
+      - { id: "iron_chestplate", count: 1, slot: "chestplate", enchantments: { protection: 1 } }
+      - { id: "iron_leggings", count: 1, slot: "leggings", enchantments: { protection: 1 } }
+      - { id: "iron_boots", count: 1, slot: "boots", enchantments: { protection: 1 } }
+      - { id: "golden_apple", count: 4 }
+
+messages:
+  only-player: "§cЭту команду можно выполнить только в игре."
+  kit-received: "Вы получили набор {kit}§f!"
+  kit-not-found: "§cНабор §e{kit}§c не найден. Список: /kit"
+  kit-no-permission: "§cНабор {kit}§c вам недоступен."
+  kit-cooldown: "§cНабор {kit}§c будет доступен через §e{time}§c."
+  kit-once: "§cНабор {kit}§c можно получить только один раз."
+  kit-dropped: "§7Часть предметов не поместилась и выпала рядом."
+  rank-set: "Игроку §e{player}§f выдан ранг {rank}§f."
+  rank-received: "Вам выдан ранг {rank}§f!"
+  rank-not-found: "§cРанг §e{rank}§c не найден. Список: /ranks"
+  ranks-list: "Ранги: {list}"

@@ -1,0 +1,24 @@
+name: PSRegions
+version: 1.0.0
+main: PluginsShop\PSRegions\Main
+api: 5.0.0
+author: Minecraft Plugins Shop
+description: Приват территорий — выделение топориком, защита от гриферов, друзья в регионе, флаги PvP и доступа.
+
+commands:
+  rg:
+    description: Управление регионами
+    usage: "/rg <wand|create|delete|addmember|removemember|list|info|flag>"
+    aliases: [region]
+    permission: psregions.command
+
+permissions:
+  psregions.command:
+    description: Создание своих регионов
+    default: true
+  psregions.bypass:
+    description: Строить в чужих регионах и управлять любыми регионами
+    default: op
+  psregions.unlimited:
+    description: Без лимитов на количество и размер регионов
+    default: op

@@ -1,0 +1,62 @@
+# ── PSRegions ── настройки
+
+# Сколько регионов может создать игрок
+max-regions: 3
+# Максимальная площадь региона в блоках (длина × ширина)
+max-area: 10000
+# Регион занимает всю высоту мира (от низа до неба). Если false — только выделенную высоту
+full-height: true
+# Защищать регионы от взрывов (TNT, криперы)
+protect-explosions: true
+# Защищать от огня
+protect-fire: true
+# Показывать надпись при входе/выходе из региона
+enter-messages: true
+
+# Флаги нового региона по умолчанию
+default-flags:
+  pvp: false   # можно ли драться в регионе
+  use: false   # могут ли чужие открывать сундуки, двери, кнопки
+
+prefix: "§l§a[§2Регионы§a]§r "
+
+messages:
+  only-player: "§cЭту команду можно выполнить только в игре."
+  help: |-
+    §6§l— Регионы —
+    §e/rg wand §7— получить топорик для выделения
+    §e/rg create <название> §7— создать регион из выделения
+    §e/rg delete <название> §7— удалить регион
+    §e/rg addmember <регион> <игрок> §7— добавить друга
+    §e/rg removemember <регион> <игрок> §7— убрать друга
+    §e/rg list §7— ваши регионы
+    §e/rg info §7— регион, где вы стоите
+    §e/rg flag <регион> <pvp|use> <on|off> §7— настройки
+  wand-given: "Вы получили топорик. §eЛКМ§f по блоку — точка 1, §eПКМ§f — точка 2."
+  wand-name: "§r§6§lТопорик приватов"
+  pos1: "Точка 1: §e{x}, {y}, {z}"
+  pos2: "Точка 2: §e{x}, {y}, {z}"
+  select-first: "§cСначала выделите территорию: /rg wand"
+  select-world: "§cОбе точки должны быть в одном мире."
+  invalid-name: "§cНазвание — от 3 до 16 символов: буквы, цифры, _ и -."
+  name-taken: "§cРегион с названием §e{name}§c уже есть."
+  too-big: "§cСлишком большой регион: §e{area}§c блоков, максимум §e{max}§c."
+  too-many: "§cУ вас уже максимум регионов: §e{max}§c."
+  overlap: "§cВыделение пересекает регион §e{name}§c."
+  created: "Регион §e{name}§f создан! Площадь: §e{area}§f блоков. Добавить друга: /rg addmember {name} <ник>"
+  deleted: "Регион §e{name}§f удалён."
+  not-found: "§cРегион §e{name}§c не найден."
+  not-owner: "§cЭто не ваш регион."
+  member-added: "Игрок §e{player}§f добавлен в регион §e{name}§f."
+  member-removed: "Игрок §e{player}§f удалён из региона §e{name}§f."
+  member-missing: "§cИгрока §e{player}§c нет в регионе."
+  list: "Ваши регионы: §e{list}"
+  list-empty: "§7У вас нет регионов."
+  info: "Регион §e{name}§f · владелец §e{owner}§f · друзья: §e{members}§f · PvP: {pvp}§f · доступ: {use}"
+  info-none: "§7Здесь нет региона."
+  flag-set: "Флаг §e{flag}§f региона §e{name}§f: {value}"
+  flag-unknown: "§cФлаги: pvp, use. Значения: on, off."
+  protected: "§cТерритория защищена · владелец §e{owner}"
+  pvp-disabled: "§cЗдесь нельзя драться"
+  enter: "§aРегион §f{name} §7· {owner}"
+  leave: "§7Вы покинули регион §f{name}"

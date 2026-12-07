@@ -1,0 +1,72 @@
+# ── PSEconomy ── настройки
+# Цвета: §a зелёный, §c красный, §e жёлтый, §6 золотой, §7 серый, §f белый, §l жирный
+
+# Деньги новичка
+start-balance: 500
+# Знак валюты (ставится после суммы)
+currency: "$"
+# Сколько игроков на одной странице /topmoney
+top-page-size: 10
+# Максимум наборов за одну покупку в магазине
+max-sets-per-purchase: 16
+
+prefix: "§l§6[§eЭкономика§6]§r "
+
+messages:
+  balance-self: "Ваш баланс: §a{balance}"
+  balance-other: "Баланс §e{player}§f: §a{balance}"
+  player-not-found: "§cИгрок §e{player}§c не найден."
+  invalid-amount: "§cУкажите целое число больше нуля."
+  not-enough-money: "§cНедостаточно денег. Нужно §e{amount}§c, у вас §e{balance}§c."
+  pay-self: "§cНельзя перевести деньги самому себе."
+  pay-sent: "Вы перевели §a{amount}§f игроку §e{player}§f."
+  pay-received: "§e{player}§f перевёл вам §a{amount}§f."
+  top-header: "§6§l— Топ богачей §r§7(стр. {page}/{pages}) §6§l—"
+  top-line: "§e#{place} §f{player} §7— §a{balance}"
+  admin-set: "Баланс §e{player}§f теперь §a{balance}§f."
+  only-player: "§cЭту команду можно выполнить только в игре."
+  shop-bought: "Вы купили §e{item} x{count}§f за §a{price}§f."
+  shop-sold: "Вы продали §e{item} x{count}§f за §a{price}§f."
+  shop-no-space: "§cНедостаточно места в инвентаре."
+  shop-not-enough-items: "§cУ вас нет §e{item} x{count}§c."
+  sell-not-sellable: "§cЭтот предмет нельзя продать."
+  sell-empty-hand: "§cВозьмите предмет в руку."
+
+# ── Магазин (/shop) ──
+# id — название предмета Minecraft (как в /give): diamond, oak_log, cooked_beef...
+# count — сколько предметов в одном наборе
+# buy — цена покупки набора (0 — нельзя купить)
+# sell — цена продажи набора (0 — нельзя продать)
+# name — название в магазине (необязательно)
+# icon — картинка кнопки категории: путь к текстуре или ссылка (необязательно)
+shop:
+  title: "§l§6Магазин"
+  categories:
+    - name: "§2Блоки"
+      icon: "textures/blocks/grass_side_carried"
+      items:
+        - { id: "oak_log", name: "Дубовое бревно", count: 16, buy: 40, sell: 10 }
+        - { id: "cobblestone", name: "Булыжник", count: 64, buy: 30, sell: 5 }
+        - { id: "glass", name: "Стекло", count: 16, buy: 50, sell: 0 }
+        - { id: "bricks", name: "Кирпичи", count: 16, buy: 80, sell: 0 }
+    - name: "§bРесурсы"
+      icon: "textures/items/diamond"
+      items:
+        - { id: "coal", name: "Уголь", count: 16, buy: 60, sell: 20 }
+        - { id: "iron_ingot", name: "Железный слиток", count: 8, buy: 120, sell: 40 }
+        - { id: "gold_ingot", name: "Золотой слиток", count: 8, buy: 200, sell: 70 }
+        - { id: "diamond", name: "Алмаз", count: 1, buy: 300, sell: 100 }
+        - { id: "emerald", name: "Изумруд", count: 1, buy: 250, sell: 80 }
+    - name: "§6Еда"
+      icon: "textures/items/beef_cooked"
+      items:
+        - { id: "bread", name: "Хлеб", count: 16, buy: 40, sell: 0 }
+        - { id: "cooked_beef", name: "Стейк", count: 16, buy: 80, sell: 0 }
+        - { id: "golden_apple", name: "Золотое яблоко", count: 1, buy: 400, sell: 0 }
+    - name: "§cСнаряжение"
+      icon: "textures/items/iron_sword"
+      items:
+        - { id: "iron_sword", name: "Железный меч", count: 1, buy: 250, sell: 0 }
+        - { id: "iron_pickaxe", name: "Железная кирка", count: 1, buy: 250, sell: 0 }
+        - { id: "bow", name: "Лук", count: 1, buy: 150, sell: 0 }
+        - { id: "arrow", name: "Стрелы", count: 32, buy: 60, sell: 0 }

@@ -1,0 +1,44 @@
+name: PSEssentials
+version: 1.0.0
+main: PluginsShop\PSEssentials\Main
+api: 5.0.0
+author: Minecraft Plugins Shop
+description: Наборы с кулдауном, ранги в чате и над головой, антиспам, приветствие и титры при входе.
+
+commands:
+  kit:
+    description: Получить набор
+    usage: "/kit [название]"
+    aliases: [kits]
+    permission: psessentials.command.kit
+  setrank:
+    description: Выдать игроку ранг
+    usage: "/setrank <игрок> <ранг>"
+    permission: psessentials.command.setrank
+  ranks:
+    description: Список рангов
+    usage: "/ranks"
+    permission: psessentials.command.ranks
+
+permissions:
+  psessentials.command.kit:
+    description: /kit
+    default: true
+  psessentials.command.setrank:
+    description: /setrank
+    default: op
+  psessentials.command.ranks:
+    description: /ranks
+    default: true
+  psessentials.chat.color:
+    description: Писать в чат цветными кодами (§)
+    default: op
+  psessentials.chat.bypass:
+    description: Без задержки между сообщениями
+    default: op
+  psessentials.kit.nocooldown:
+    description: Наборы без кулдауна
+    default: op
+  psessentials.kit.vip:
+    description: Доступ к VIP-набору
+    default: false

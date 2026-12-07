@@ -1,0 +1,100 @@
+name: PSTeleport
+version: 1.0.0
+main: PluginsShop\PSTeleport\Main
+api: 5.0.0
+author: Minecraft Plugins Shop
+description: Дома, варпы, спавн, запросы на телепорт и возврат на место смерти.
+
+commands:
+  sethome:
+    description: Сохранить точку дома
+    usage: "/sethome [название]"
+    permission: psteleport.command.home
+  home:
+    description: Телепорт домой
+    usage: "/home [название]"
+    aliases: [h]
+    permission: psteleport.command.home
+  delhome:
+    description: Удалить точку дома
+    usage: "/delhome <название>"
+    permission: psteleport.command.home
+  homes:
+    description: Список ваших домов
+    usage: "/homes"
+    permission: psteleport.command.home
+  warp:
+    description: Телепорт на варп
+    usage: "/warp [название]"
+    aliases: [warps]
+    permission: psteleport.command.warp
+  setwarp:
+    description: Создать варп
+    usage: "/setwarp <название>"
+    permission: psteleport.command.setwarp
+  delwarp:
+    description: Удалить варп
+    usage: "/delwarp <название>"
+    permission: psteleport.command.setwarp
+  spawn:
+    description: Телепорт на спавн
+    usage: "/spawn"
+    permission: psteleport.command.spawn
+  setspawn:
+    description: Установить спавн сервера
+    usage: "/setspawn"
+    permission: psteleport.command.setspawn
+  tpa:
+    description: Попросить телепорт к игроку
+    usage: "/tpa <игрок>"
+    permission: psteleport.command.tpa
+  tpahere:
+    description: Позвать игрока к себе
+    usage: "/tpahere <игрок>"
+    permission: psteleport.command.tpa
+  tpaccept:
+    description: Принять запрос на телепорт
+    usage: "/tpaccept"
+    aliases: [tpyes]
+    permission: psteleport.command.tpa
+  tpdeny:
+    description: Отклонить запрос на телепорт
+    usage: "/tpdeny"
+    aliases: [tpno]
+    permission: psteleport.command.tpa
+  back:
+    description: Вернуться на место смерти
+    usage: "/back"
+    permission: psteleport.command.back
+
+permissions:
+  psteleport.command.home:
+    description: /sethome, /home, /delhome, /homes
+    default: true
+  psteleport.command.warp:
+    description: /warp
+    default: true
+  psteleport.command.setwarp:
+    description: /setwarp, /delwarp
+    default: op
+  psteleport.command.spawn:
+    description: /spawn
+    default: true
+  psteleport.command.setspawn:
+    description: /setspawn
+    default: op
+  psteleport.command.tpa:
+    description: /tpa, /tpahere, /tpaccept, /tpdeny
+    default: true
+  psteleport.command.back:
+    description: /back
+    default: true
+  psteleport.homes.vip:
+    description: Увеличенный лимит домов (vip-max-homes)
+    default: false
+  psteleport.homes.unlimited:
+    description: Без лимита домов
+    default: op
+  psteleport.nodelay:
+    description: Телепорт без задержки
+    default: op

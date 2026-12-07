@@ -1,0 +1,62 @@
+name: PSEconomy
+version: 1.0.0
+main: PluginsShop\PSEconomy\Main
+api: 5.0.0
+author: Minecraft Plugins Shop
+description: Экономика сервера — баланс, переводы, топ богачей и магазин с формами.
+
+commands:
+  money:
+    description: Показать баланс
+    usage: "/money [игрок]"
+    aliases: [balance, bal]
+    permission: pseconomy.command.money
+  pay:
+    description: Перевести деньги игроку
+    usage: "/pay <игрок> <сумма>"
+    permission: pseconomy.command.pay
+  topmoney:
+    description: Топ богатых игроков
+    usage: "/topmoney [страница]"
+    aliases: [baltop]
+    permission: pseconomy.command.top
+  shop:
+    description: Открыть магазин
+    usage: "/shop"
+    permission: pseconomy.command.shop
+  sell:
+    description: Продать предмет в руке
+    usage: "/sell [all]"
+    permission: pseconomy.command.sell
+  setmoney:
+    description: Установить баланс игрока
+    usage: "/setmoney <игрок> <сумма>"
+    permission: pseconomy.command.admin
+  addmoney:
+    description: Выдать деньги игроку
+    usage: "/addmoney <игрок> <сумма>"
+    permission: pseconomy.command.admin
+  takemoney:
+    description: Забрать деньги у игрока
+    usage: "/takemoney <игрок> <сумма>"
+    permission: pseconomy.command.admin
+
+permissions:
+  pseconomy.command.money:
+    description: /money
+    default: true
+  pseconomy.command.pay:
+    description: /pay
+    default: true
+  pseconomy.command.top:
+    description: /topmoney
+    default: true
+  pseconomy.command.shop:
+    description: /shop
+    default: true
+  pseconomy.command.sell:
+    description: /sell
+    default: true
+  pseconomy.command.admin:
+    description: /setmoney, /addmoney, /takemoney
+    default: op

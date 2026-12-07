@@ -1,0 +1,48 @@
+# ── PSTeleport ── настройки
+
+# Сколько домов можно сохранить
+max-homes: 3
+# Лимит для игроков с правом psteleport.homes.vip
+vip-max-homes: 10
+# Задержка перед телепортом в секундах (0 — мгновенно). Если игрок сдвинется — телепорт отменится
+teleport-delay: 3
+# Сколько секунд действует запрос /tpa
+tpa-timeout: 60
+# Телепортировать на спавн при каждом входе на сервер
+spawn-on-join: false
+# Запоминать место смерти для /back
+back-on-death: true
+
+prefix: "§l§b[§3Телепорт§b]§r "
+
+messages:
+  only-player: "§cЭту команду можно выполнить только в игре."
+  teleport-wait: "Телепортация через §e{seconds} сек§f. Не двигайтесь!"
+  teleport-cancelled: "§cТелепортация отменена — вы сдвинулись."
+  world-missing: "§cМир §e{world}§c не найден."
+  home-set: "Дом §e{name}§f сохранён."
+  home-limit: "§cДостигнут лимит домов: §e{limit}§c. Удалите старый: /delhome <название>"
+  home-not-found: "§cДом §e{name}§c не найден. Ваши дома: /homes"
+  home-none: "§cУ вас нет домов. Сохраните первый: /sethome"
+  home-teleported: "Добро пожаловать домой (§e{name}§f)!"
+  home-deleted: "Дом §e{name}§f удалён."
+  home-list: "Ваши дома ({count}/{limit}): §e{list}"
+  warp-set: "Варп §e{name}§f создан."
+  warp-deleted: "Варп §e{name}§f удалён."
+  warp-not-found: "§cВарп §e{name}§c не найден."
+  warp-none: "§cВарпов пока нет."
+  warp-teleported: "Вы на варпе §e{name}§f."
+  spawn-set: "Спавн установлен здесь."
+  spawn-teleported: "Вы на спавне."
+  tpa-sent: "Запрос отправлен игроку §e{player}§f. Он действует {seconds} сек."
+  tpa-received: "§e{player}§f хочет телепортироваться к вам. §a/tpaccept§f — принять, §c/tpdeny§f — отклонить."
+  tpahere-received: "§e{player}§f зовёт вас к себе. §a/tpaccept§f — принять, §c/tpdeny§f — отклонить."
+  tpa-self: "§cНельзя отправить запрос самому себе."
+  tpa-none: "§cУ вас нет запросов на телепорт."
+  tpa-accepted: "§e{player}§f принял запрос."
+  tpa-denied: "§e{player}§c отклонил запрос."
+  tpa-you-denied: "Запрос отклонён."
+  player-not-found: "§cИгрок §e{player}§c не в сети."
+  back-none: "§cНекуда возвращаться."
+  back-teleported: "Вы вернулись на место смерти."
+  invalid-name: "§cНазвание — от 1 до 16 символов: буквы, цифры, _ и -."
