@@ -1,0 +1,21 @@
+name = "mc-plugin-shop-bot"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+# Telegram ID администраторов через запятую (узнать свой ID: @userinfobot)
+ADMIN_IDS = "123456789"
+# Контакт поддержки, который увидят покупатели
+SUPPORT_CONTACT = "@your_username"
+# Username бота без @ (нужен для ссылок на товары), можно оставить пустым
+BOT_USERNAME = ""
+
+# Секреты задаются командами, а не здесь:
+#   npx wrangler secret put BOT_TOKEN
+#   npx wrangler secret put WEBHOOK_SECRET
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mc-plugin-shop"
+# Замените на ID из вывода `npx wrangler d1 create mc-plugin-shop`
+database_id = "00000000-0000-0000-0000-000000000000"
